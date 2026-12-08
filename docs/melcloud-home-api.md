@@ -242,11 +242,11 @@ An object. ✅ 2026-12-08, all the keys of the unit checked:
 Chart data, as the apps' graphs use it. Common parameters: `unitId`, `period` (`Hourly`, `Daily`…), `from`, `to`. Timestamps are .NET-style with seven fractional digits: `2026-12-07T00:00:00.0000000`.
 
 - With a trailing `Z` the server converts from UTC ✅ 2026-12-08: a request from `2026-12-06T23:00:00.0000000Z` to `2026-12-07T23:00:00.0000000Z` for a unit in Europe/Paris came back as `"from": "2026-12-07T00:00:00", "to": "2026-12-07T23:59:59"`.
-- Without a zone marker they are read as the **unit's local time** 🔍. That is the form the vendor's apps send, and the one this server's tools use: a local day needs no time-zone arithmetic.
+- Without a zone marker they are read as the **unit's local time** ✅ 2026-12-08 (`get_temperatures` and `get_energy` both ask this way). That is the form the vendor's apps send: a local day needs no time-zone arithmetic.
 - Answers are a one-element list holding a chart definition ✅. Its `datasets` have an `id`, a `label` (a translation key, not text), `data` as `{x, y}` points where `x` is a unit-local timestamp without zone, and Chart.js styling (`backgroundColor`, `borderColor`, `yAxisId`, `pointRadius`, `lineTension`, `borderWidth`, `stepped`, `spanGaps`, `isNonInteractive`, `hidden`) that this server ignores.
 - Keys were camelCase on 2026-12-08 ✅. Another client saw `trendsummary` switch to PascalCase (`Datasets`, `Data`, `X`, `Y`) on 2026-11-30 🔍: this server reads every key of a report case-insensitively.
 
-### `GET /report/v1/combined-energy` ✅ (shape; no figures seen yet)
+### `GET /report/v1/combined-energy` ✅
 
 Energy of an air-to-water unit: what both vendor apps use for their energy screens.
 
@@ -275,9 +275,14 @@ GET /report/v1/combined-energy?unitId=<id>&period=Daily&from=2026-12-07T00:00:00
 ]
 ```
 
-✅ 2026-12-08, for a day **before the unit was registered** in MELCloud Home: the three datasets are there, both energy series are empty (`"data": []`), the totals are `0`, `scop` is `null`, and `outside_temperature` only has a point at the day's midnight and one at the next day's. So the envelope above is verified; the energy points in the example are 🔍, as other clients describe them:
+✅ 2026-12-08, two cases:
 
-- One point per local hour, in kWh. Hours without activity are left out. The hour in progress is there and moves every minute.
+- A day **before the unit was registered** in MELCloud Home: the three datasets are there, both energy series are empty (`"data": []`), the totals are `0`, `scop` is `null`, and `outside_temperature` only has a point at the day's midnight and one at the next day's.
+- The day of the registration, read through `get_energy`: one point per local hour from the hour of the first reading on, consumed and produced, with two decimals.
+
+Seen through the tool only, so the raw points of a busy day are still as other clients describe them 🔍:
+
+- One point per local hour, in kWh ✅. Hours without activity are left out. The hour in progress is there and moves every minute.
 - **Ask for one local day at a time.** A longer window gains a fake point at local midnight repeating the previous value. The next-midnight point of `outside_temperature` above is of that kind ✅: this server drops every point outside the requested day.
 - About 91 days of history, and nothing from before the unit joined MELCloud Home ✅.
 - Air-to-air units get a `500` here (their energy is on the telemetry endpoint).
@@ -429,12 +434,11 @@ To settle on a real account, then move to the sections above with a ✅ and a da
 
 1. How long a refresh token lives unused.
 2. Does signing in or out on the phone invalidate this server's refresh token?
-3. What `combined-energy` holds for a day with activity (the only day asked for so far predates the unit's registration).
-4. Do the report endpoints take bounds without a zone marker, as the apps send them?
-5. The casing of `operationModeZone*` in a `PUT` (see [Writes](#writes)).
-6. The shapes of `schedule`, `holidayMode` and `frostProtection` in `/context`, and of an error-log entry.
+3. Whether `combined-energy` leaves out the hours without activity, and what its own totals and `scop` are worth against the sum of the points.
+4. The casing of `operationModeZone*` in a `PUT` (see [Writes](#writes)).
+5. The shapes of `schedule`, `holidayMode` and `frostProtection` in `/context`, and of an error-log entry.
 
-Settled on 2026-12-08: the sign-in works as described with this server's own User-Agent; `expires_in` is 3600; the unit's `settings` and `capabilities` are listed above.
+Settled on 2026-12-08: the sign-in works as described with this server's own User-Agent; `expires_in` is 3600; the unit's `settings` and `capabilities` are listed above; the report endpoints take bounds without a zone marker; `combined-energy` has hourly figures for a unit with estimated energy only.
 
 ## Sources
 
