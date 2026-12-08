@@ -6,9 +6,11 @@ mod config;
 mod context;
 #[cfg(test)]
 mod mock;
+mod reports;
 mod server;
 mod session;
 mod status;
+mod temperatures;
 mod util;
 
 use std::io::{self, BufRead, IsTerminal, Write};

@@ -4,7 +4,7 @@ A small, local [MCP](https://modelcontextprotocol.io) server for **MELCloud Home
 
 The focus is **air-to-water heat pumps** (Ecodan): state and set points, hot-water tank, energy consumed and produced, water temperatures, and control.
 
-> 🚧 **Work in progress.** The server signs in the way the app does and has one tool, `get_status`. Energy, water temperatures and control come next, each once its endpoint has been checked against a real unit.
+> 🚧 **Work in progress.** The server signs in the way the app does and reads the state and the history of an air-to-water unit. Control comes next, once the write endpoint has been checked against a real unit.
 
 > ⚠️ The MELCloud Home API is **undocumented**. What is known about it comes from other open-source clients and is recorded in [`docs/melcloud-home-api.md`](docs/melcloud-home-api.md), where each item is marked as verified by this server or not. It may break when Mitsubishi changes its backend.
 
@@ -13,6 +13,7 @@ The focus is **air-to-water heat pumps** (Ecodan): state and set points, hot-wat
 | Tool | What it returns |
 |---|---|
 | `get_status` | Current state of each unit: running or idle, power, outdoor temperature, per zone the room temperature, target and driving mode, hot-water tank when there is one, faults, allowed set-point ranges |
+| `get_temperatures` | Water temperatures (flow and return, overall and per zone, tank when there is one) and outdoor temperature over one day, in rows of 1 to 120 minutes, with what the unit was doing (heating, hot water…) |
 
 Outputs are compact JSON without internal ids. Example:
 

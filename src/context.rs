@@ -118,6 +118,41 @@ pub fn pick<'a, 'u>(units: &'u [Unit<'a>], name: Option<&str>) -> Result<&'u Uni
     }
 }
 
+/// Exactly one air-to-water unit, for the tools that only exist for those: the named one,
+/// or the only one of the account.
+pub fn pick_air_to_water<'a, 'u>(
+    units: &'u [Unit<'a>],
+    name: Option<&str>,
+) -> Result<&'u Unit<'a>, String> {
+    let wanted = name.map(str::trim).filter(|n| !n.is_empty());
+    if wanted.is_some() {
+        let unit = pick(units, wanted)?;
+        return if unit.kind == Kind::AirToWater {
+            Ok(unit)
+        } else {
+            Err(format!(
+                "'{}' is an air-to-air unit: this tool only covers air-to-water heat pumps",
+                unit.name()
+            ))
+        };
+    }
+    let heat_pumps: Vec<&Unit> = units
+        .iter()
+        .filter(|u| u.kind == Kind::AirToWater)
+        .collect();
+    match heat_pumps.as_slice() {
+        [unit] => Ok(unit),
+        [] => Err("this account has no air-to-water unit".to_owned()),
+        several => {
+            let list: Vec<String> = several.iter().map(|u| format!("'{}'", u.name())).collect();
+            Err(format!(
+                "several air-to-water units: name one ({})",
+                list.join(", ")
+            ))
+        }
+    }
+}
+
 fn names(units: &[Unit<'_>]) -> String {
     if units.is_empty() {
         return "this account has no unit".to_owned();
@@ -345,6 +380,31 @@ mod tests {
 
         let one = &units[..1];
         assert_eq!(pick(one, None).unwrap().name(), "Heat pump");
+
+        // Air-to-water only: the shared air-to-air unit does not count.
+        let err = pick_air_to_water(&units, None).unwrap_err();
+        assert!(err.contains("'Annexe'") && !err.contains("Office"), "{err}");
+        assert_eq!(
+            pick_air_to_water(&units, Some("ANNEXE")).unwrap().name(),
+            "Annexe"
+        );
+        assert!(
+            pick_air_to_water(&units, Some("Office"))
+                .unwrap_err()
+                .contains("air-to-air")
+        );
+        assert!(
+            pick_air_to_water(&units, Some("Garage"))
+                .unwrap_err()
+                .contains("'Garage'")
+        );
+        let mixed = [units[0], units[2]];
+        assert_eq!(pick_air_to_water(&mixed, None).unwrap().name(), "Heat pump");
+        assert!(
+            pick_air_to_water(&units[2..], None)
+                .unwrap_err()
+                .contains("no air-to-water")
+        );
         assert!(pick(&[], None).unwrap_err().contains("no unit"));
     }
 }
