@@ -22,6 +22,7 @@ Control tools, **off by default** (see [Control](#control)):
 | Tool | What it does |
 |---|---|
 | `set_zone` | Change a heating zone: its room target and/or the way it is driven (room thermostat, fixed flow temperature, weather curve) |
+| `set_power` | Switch the whole unit on or off |
 
 Outputs are compact JSON without internal ids. Example:
 
@@ -190,7 +191,7 @@ The tests run the whole sign-in, token rotation and recovery logic against an in
 - [x] The MCP server with `get_status`.
 - [x] More read tools: energy, water temperatures, error log.
 - [x] Claude Desktop extension (`.mcpb`).
-- [x] Zone control (`set_zone`) behind `MELCLOUD_ALLOW_WRITE`, with `dry_run` by default and a read-back.
+- [x] Zone and power control (`set_zone`, `set_power`) behind `MELCLOUD_ALLOW_WRITE`, with `dry_run` by default and a read-back.
 - [ ] Confirm the control tools on a real unit; hot-water control (target, boost) on a unit that has a tank.
 - [ ] CI and release workflows.
 

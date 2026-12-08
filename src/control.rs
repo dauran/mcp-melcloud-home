@@ -273,6 +273,38 @@ pub fn zone(
     Ok(plan)
 }
 
+/// Switch the whole unit on or off.
+pub fn power(unit: &Unit<'_>, on: bool) -> Result<Plan, String> {
+    let mut notes = prepare(unit)?;
+    let current = unit.settings().get("Power").and_then(Value::as_bool);
+    let mut plan = Plan {
+        fields: Vec::new(),
+        expect: Vec::new(),
+        changes: Map::new(),
+        notes: Vec::new(),
+    };
+    if current == Some(on) {
+        plan.notes = vec!["nothing to change: already set".to_owned()];
+        return Ok(plan);
+    }
+    plan.fields.push(("power", on.into()));
+    plan.expect.push(("Power".to_owned(), on.into()));
+    plan.changes
+        .insert("power".into(), json!({"from": current, "to": on}));
+    if !on {
+        let hot_water = unit.capability("hasHotWater").and_then(Value::as_bool) == Some(true);
+        notes.insert(
+            0,
+            format!(
+                "switching the unit off stops the heating in every zone{}",
+                if hot_water { " and the hot water" } else { "" }
+            ),
+        );
+    }
+    plan.notes = notes;
+    Ok(plan)
+}
+
 /// The unit's range for a room target, when it is a sane one.
 fn target_range(unit: &Unit<'_>) -> (f64, f64) {
     let cap = |name: &str| unit.capability(name).and_then(Value::as_f64);
@@ -519,6 +551,63 @@ mod tests {
             &[],
         );
         assert!(plan.applied(&context::units(&done)[0]));
+    }
+
+    #[test]
+    fn plans_a_power_change() {
+        with(|unit| {
+            let plan = power(unit, false).unwrap();
+            assert_eq!(
+                Value::Object(plan.changes.clone()),
+                json!({"power": {"from": true, "to": false}})
+            );
+            let body = plan.body(Casing::Camel);
+            assert_eq!(body["power"], false);
+            assert_eq!(
+                body.as_object()
+                    .unwrap()
+                    .values()
+                    .filter(|v| !v.is_null())
+                    .count(),
+                1
+            );
+            assert!(!plan.sends_mode());
+            assert_eq!(
+                plan.notes,
+                [
+                    "switching the unit off stops the heating in every zone",
+                    "a schedule is active on this unit: its next step may override this change"
+                ]
+            );
+            assert!(!plan.applied(unit));
+            // Already on.
+            let plan = power(unit, true).unwrap();
+            assert!(plan.is_noop());
+            assert_eq!(plan.notes, ["nothing to change: already set"]);
+        });
+        let context = fixtures::context();
+        let units = context::units(&context);
+        // "Annexe" has a tank.
+        let plan = power(&units[1], false).unwrap();
+        assert!(
+            plan.notes[0].ends_with("every zone and the hot water"),
+            "{:?}",
+            plan.notes
+        );
+
+        let off = patched(&[("Power", "False")], &[], &[]);
+        let units = context::units(&off);
+        let plan = power(&units[0], true).unwrap();
+        assert_eq!(plan.body(Casing::Pascal)["power"], true);
+        assert!(!plan.notes.iter().any(|n| n.contains("stops the heating")));
+        assert!(power(&units[0], false).unwrap().is_noop());
+
+        let offline = patched(&[], &[], &[("isConnected", json!(false))]);
+        assert!(
+            power(&context::units(&offline)[0], false)
+                .unwrap_err()
+                .contains("not connected")
+        );
     }
 
     #[test]

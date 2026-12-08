@@ -32,7 +32,8 @@ tank when there is one, faults); get_temperatures gives the history of the water
 the electricity consumed and the heat produced, per hour or per day; get_error_log lists \
 the faults the unit recorded. Values come from \
 Mitsubishi's cloud, which the unit updates about once a minute: they can lag slightly. \
-Temperatures are in °C; dates and times are local to the heat pump. Control tools (set_zone), \
+Temperatures are in °C; dates and times are local to the heat pump. Control tools (set_zone, \
+set_power), \
 when the user enabled them, change a real heating system: they default to dry_run=true, so \
 show the user what would change and ask before calling again with dry_run=false. If a tool reports an authentication error, tell the \
 user to run `mcp-melcloud-home --login` in a terminal, then retry.";
@@ -58,6 +59,20 @@ impl MelcloudServer {
 
 fn yes() -> bool {
     true
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetPowerParams {
+    /// Name of the air-to-water unit. Optional when the account has only one.
+    #[serde(default)]
+    pub unit: Option<String>,
+    /// true to switch the unit on, false to switch it off.
+    pub on: bool,
+    /// When true (default), check the change and return what it would do without sending
+    /// anything.
+    #[serde(default = "yes")]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -237,6 +252,23 @@ impl MelcloudServer {
     async fn set_zone(&self, Parameters(p): Parameters<SetZoneParams>) -> ToolResult {
         set_zone(&self.client, &p).await
     }
+
+    /// Switch an air-to-water unit on or off as a whole: off stops the heating in every
+    /// zone (and the hot water when there is a tank) until it is switched on again. Not a
+    /// way to lower the heating: use set_zone for that. dry_run defaults to true and
+    /// returns `would_change` and `current` without touching the unit; with dry_run=false
+    /// the change is sent and read back (`applied`, `before`, `after`). This acts on real
+    /// heating: get the user's agreement on the dry run first, all the more in winter.
+    #[tool(annotations(
+        title = "Switch heat pump on or off",
+        read_only_hint = false,
+        destructive_hint = true,
+        idempotent_hint = true,
+        open_world_hint = true
+    ))]
+    async fn set_power(&self, Parameters(p): Parameters<SetPowerParams>) -> ToolResult {
+        set_power(&self.client, &p).await
+    }
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -269,9 +301,10 @@ pub async fn run(client: &Client, name: &str, arguments: &str) -> ToolResult {
             error_log(client, p.unit.as_deref()).await
         }
         "set_zone" => set_zone(client, &parse(arguments)?).await,
+        "set_power" => set_power(client, &parse(arguments)?).await,
         other => Err(format!(
             "unknown tool '{other}' (get_status, get_temperatures, get_energy, get_error_log, \
-             set_zone)"
+             set_zone, set_power)"
         )),
     }
 }
@@ -348,6 +381,14 @@ pub async fn energy(client: &Client, p: &EnergyParams) -> ToolResult {
 pub async fn set_zone(client: &Client, p: &SetZoneParams) -> ToolResult {
     apply(client, p.unit.as_deref(), p.dry_run, |unit| {
         control::zone(unit, p.zone, p.target_c, p.mode)
+    })
+    .await
+}
+
+/// `set_power`.
+pub async fn set_power(client: &Client, p: &SetPowerParams) -> ToolResult {
+    apply(client, p.unit.as_deref(), p.dry_run, |unit| {
+        control::power(unit, p.on)
     })
     .await
 }
@@ -553,6 +594,14 @@ mod tests {
             settings.retain(|s| s["name"] != name);
             settings.push(json!({"name": name, "value": value}));
         };
+        if let Some(on) = body["power"].as_bool()
+            && !api.ignore_writes
+        {
+            set(
+                "Power".to_owned(),
+                if on { "True" } else { "False" }.to_owned(),
+            );
+        }
         for zone in 1..=2 {
             if let Some(mode) = body[format!("operationModeZone{zone}")].as_str() {
                 let camel = mode.starts_with(|c: char| c.is_lowercase());
@@ -749,6 +798,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn switches_the_unit_off_and_on() {
+        let (api, client) = fixture(true, |_| {}).await;
+        let run = |json: &'static str| {
+            let client = &client;
+            async move {
+                let p: SetPowerParams = serde_json::from_str(json).unwrap();
+                serde_json::from_str::<Value>(&set_power(client, &p).await.unwrap()).unwrap()
+            }
+        };
+        let out = run(r#"{"on": false}"#).await;
+        assert_eq!(
+            out["would_change"],
+            json!({"power": {"from": true, "to": false}})
+        );
+        assert!(api.lock().unwrap().puts.is_empty());
+
+        let out = run(r#"{"on": false, "dry_run": false}"#).await;
+        assert_eq!(
+            (&out["applied"], &out["after"]["power"]),
+            (&json!(true), &json!(false))
+        );
+        assert!(
+            out["notes"][0]
+                .as_str()
+                .unwrap()
+                .contains("stops the heating")
+        );
+        assert_eq!(api.lock().unwrap().puts.len(), 1);
+        assert_eq!(api.lock().unwrap().puts[0]["power"], false);
+
+        // Already off: nothing more is sent.
+        let out = run(r#"{"on": false, "dry_run": false}"#).await;
+        assert_eq!(out["notes"], json!(["nothing to change: already set"]));
+        let out = run(r#"{"on": true, "dry_run": false}"#).await;
+        assert_eq!(out["after"]["power"], true);
+        assert_eq!(api.lock().unwrap().puts.len(), 2);
+    }
+
+    #[tokio::test]
     async fn control_is_off_unless_enabled() {
         let (api, client) = fixture(false, |_| {}).await;
         let err = set_zone(
@@ -770,9 +858,27 @@ mod tests {
             names.sort();
             names
         };
-        assert!(!names(&MelcloudServer::new(client)).contains(&"set_zone".to_owned()));
+        assert_eq!(
+            names(&MelcloudServer::new(client)),
+            [
+                "get_energy",
+                "get_error_log",
+                "get_status",
+                "get_temperatures"
+            ]
+        );
         let (_, client) = fixture(true, |_| {}).await;
-        assert!(names(&MelcloudServer::new(client)).contains(&"set_zone".to_owned()));
+        assert_eq!(
+            names(&MelcloudServer::new(client)),
+            [
+                "get_energy",
+                "get_error_log",
+                "get_status",
+                "get_temperatures",
+                "set_power",
+                "set_zone"
+            ]
+        );
     }
 
     #[test]
