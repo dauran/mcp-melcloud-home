@@ -1,5 +1,223 @@
 //! mcp-melcloud-home: a small local MCP server (stdio) for MELCloud Home.
 
+mod auth;
+mod client;
+mod config;
+#[cfg(test)]
+mod mock;
+mod session;
+mod util;
+
+use std::io::{self, BufRead, IsTerminal, Write};
+
+use crate::{
+    client::{Client, Renewal},
+    config::Config,
+    session::Credentials,
+};
+
+const HELP: &str = concat!(
+    "mcp-melcloud-home ",
+    env!("CARGO_PKG_VERSION"),
+    "\n\n",
+    "Local MCP server (stdio) for MELCloud Home (Mitsubishi Electric heat pumps).\n",
+    "The MCP server itself is not written yet: this build signs in and explores the API.\n\n",
+    "Options:\n",
+    "  --login                ask for the e-mail and password, sign in, store them (keychain)\n",
+    "  --logout               remove the stored account\n",
+    "  --check                sign in or renew the token and say how it went\n",
+    "  --call <path> [k=v]…   raw GET on the API, prints the JSON (reverse-engineering aid)\n",
+    "  --version              print version\n\n",
+    "Environment (all optional; the account defaults to the macOS keychain):\n",
+    "  MELCLOUD_ACCOUNT           account e-mail (with MELCLOUD_PASSWORD, or to prefill --login)\n",
+    "  MELCLOUD_PASSWORD          password: nothing is stored, the token stays in memory\n",
+    "  MELCLOUD_KEYCHAIN_SERVICE  keychain service name (default: mcp-melcloud-home)\n",
+    "  MELCLOUD_USER_AGENT        User-Agent (default: mcp-melcloud-home/<version>)\n",
+    "  MELCLOUD_BASE_URL          API base (default: https://mobile.bff.melcloudhome.com)\n",
+    "  MELCLOUD_AUTH_URL          identity server (default: https://auth.melcloudhome.com)\n",
+    "  MELCLOUD_TIMEOUT_SECS      HTTP timeout (default: 20)\n",
+);
+
 fn main() {
-    println!("mcp-melcloud-home {}", env!("CARGO_PKG_VERSION"));
+    if let Err(e) = run() {
+        eprintln!("mcp-melcloud-home: {e}");
+        std::process::exit(1);
+    }
+}
+
+type CliResult = Result<(), Box<dyn std::error::Error>>;
+
+fn run() -> CliResult {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("-h" | "--help") => {
+            print!("{HELP}");
+            return Ok(());
+        }
+        Some("-V" | "--version") => {
+            println!("mcp-melcloud-home {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some("--login" | "--logout" | "--check" | "--call") => {}
+        Some(a) => return Err(format!("unknown option {a} (see --help)").into()),
+        None => {
+            return Err(
+                "the MCP server mode is not written yet: use --login, --check or --call \
+                 (see --help)"
+                    .into(),
+            );
+        }
+    }
+
+    // CLI modes: die quietly on a closed pipe (`… | head`) like any Unix tool, instead of
+    // panicking in println! (which aborts with panic = "abort").
+    // SAFETY: called before any thread is spawned; only resets a signal disposition.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+
+    // Single-threaded runtime: the process mostly waits on MELCloud Home.
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    rt.block_on(async {
+        let cfg = Config::from_env();
+        match args[0].as_str() {
+            "--login" => login(cfg).await,
+            "--logout" => logout(cfg),
+            "--check" => check(&Client::new(cfg)?).await,
+            _ => call(&Client::new(cfg)?, &args[1..]).await,
+        }
+    })
+}
+
+/// `--login`: the only place the password is typed. It is sent to the identity provider's
+/// login form and, once accepted, stored in the keychain with the refresh token.
+async fn login(mut cfg: Config) -> CliResult {
+    if cfg.password.take().is_some() {
+        eprintln!("note: MELCLOUD_PASSWORD is ignored by --login (the password is asked for)");
+    }
+    let account = cfg.account.take();
+    let service = cfg.keychain_service.clone();
+    let client = Client::new(cfg)?;
+    if !cfg!(target_os = "macos") {
+        return Err(
+            "--login stores the account in the macOS keychain: on this platform, set \
+                    MELCLOUD_ACCOUNT and MELCLOUD_PASSWORD instead"
+                .into(),
+        );
+    }
+
+    let email = match account {
+        Some(email) => {
+            eprintln!("MELCloud Home e-mail: {email}");
+            email
+        }
+        None => prompt("MELCloud Home e-mail: ", false)?.trim().to_owned(),
+    };
+    let password = prompt("Password: ", true)?;
+    if email.is_empty() || password.is_empty() {
+        return Err("the e-mail and the password are both needed".into());
+    }
+
+    let info = client.sign_in(&Credentials { email, password }).await?;
+    eprintln!(
+        "ok: MELCloud Home accepted the sign-in (access token valid for {} s)",
+        info.expires_in
+    );
+    eprintln!(
+        "ok: stored in the keychain (service '{service}'); the server renews its tokens by itself"
+    );
+    Ok(())
+}
+
+fn logout(cfg: Config) -> CliResult {
+    let service = cfg.keychain_service.clone();
+    let store = session::Store::from_config(&cfg)?;
+    if !store.persistent() {
+        return Err("nothing to remove: the account comes from MELCLOUD_PASSWORD".into());
+    }
+    if store.clear()? {
+        eprintln!("ok: account removed from the keychain (service '{service}')");
+    } else {
+        eprintln!("nothing stored in the keychain (service '{service}')");
+    }
+    Ok(())
+}
+
+/// `--check`: sanity test from a terminal, before wiring the server into a client.
+async fn check(client: &Client) -> CliResult {
+    client.get("/context", &[]).await?;
+    if let Some(info) = client.token_info().await {
+        let how = match info.renewal {
+            Renewal::Refreshed => "token renewed with the stored refresh token".to_owned(),
+            Renewal::SignedIn(why) => format!("full sign-in: {why}"),
+        };
+        eprintln!(
+            "ok: signed in ({how}; access token valid for {} s)",
+            info.expires_in
+        );
+    }
+    Ok(())
+}
+
+/// `--call <path> k=v…`: one raw `GET`, pretty-printed. The output is the API's own
+/// (ids, names, e-mail): keep it out of bug reports and commits.
+async fn call(client: &Client, args: &[String]) -> CliResult {
+    let path = args.first().ok_or("usage: --call <path> [key=value]…")?;
+    let mut query = Vec::new();
+    for a in &args[1..] {
+        let pair = a
+            .split_once('=')
+            .ok_or_else(|| format!("expected key=value, got '{a}'"))?;
+        query.push(pair);
+    }
+    let v = client.get(path, &query).await?;
+    println!("{}", serde_json::to_string_pretty(&v)?);
+    Ok(())
+}
+
+/// Ask one line on the terminal (prompt on stderr, echo off for a secret). When stdin is
+/// not a terminal, the line is read from it as is: `printf '%s\n' "$PW" | … --login`.
+fn prompt(label: &str, secret: bool) -> io::Result<String> {
+    let stdin = io::stdin();
+    let tty = stdin.is_terminal();
+    if tty {
+        eprint!("{label}");
+        io::stderr().flush()?;
+    }
+    let saved = if tty && secret { echo_off() } else { None };
+    let mut line = String::new();
+    let read = stdin.lock().read_line(&mut line);
+    if let Some(saved) = saved {
+        echo_restore(&saved);
+        eprintln!();
+    }
+    read?;
+    Ok(line.trim_end_matches(['\n', '\r']).to_owned())
+}
+
+/// Turn the terminal echo off; returns the settings to restore.
+fn echo_off() -> Option<libc::termios> {
+    // SAFETY: plain termios calls on stdin with a zero-initialised struct that
+    // `tcgetattr` fills before it is read.
+    unsafe {
+        let mut term: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(libc::STDIN_FILENO, &mut term) != 0 {
+            return None;
+        }
+        let saved = term;
+        term.c_lflag &= !libc::ECHO;
+        if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &term) != 0 {
+            return None;
+        }
+        Some(saved)
+    }
+}
+
+fn echo_restore(saved: &libc::termios) {
+    // SAFETY: restores settings previously read by `tcgetattr` on the same descriptor.
+    unsafe {
+        libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, saved);
+    }
 }
