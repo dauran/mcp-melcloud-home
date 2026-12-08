@@ -88,15 +88,20 @@ mcp-melcloud-home --tool get_error_log
 
 ## Use it from an MCP client
 
-The server speaks MCP on stdin/stdout when started without options. It needs no environment once `--login` has run on the same Mac.
+Run `--login` once first (above): whatever the client, the server finds the account in the keychain and needs no environment.
 
-Claude Code:
+### Claude Desktop: one-click extension (recommended)
 
 ```sh
-claude mcp add melcloud-home -- ~/.cargo/bin/mcp-melcloud-home
+./scripts/pack-mcpb.sh        # needs cargo + npx; builds target/mcp-melcloud-home.mcpb
+open target/mcp-melcloud-home.mcpb
 ```
 
-Claude Desktop (`claude_desktop_config.json`), with the absolute path of the binary:
+Claude Desktop shows an install dialog. There is nothing to fill in. Update the extension by re-running the script and opening the new bundle.
+
+### Claude Desktop: manual config
+
+Quit Claude Desktop first (⌘Q): it rewrites this file itself. Then edit `~/Library/Application Support/Claude/claude_desktop_config.json`:
 
 ```json
 {
@@ -104,6 +109,14 @@ Claude Desktop (`claude_desktop_config.json`), with the absolute path of the bin
     "melcloud-home": { "command": "/Users/you/.cargo/bin/mcp-melcloud-home" }
   }
 }
+```
+
+Use an absolute path (no `~`).
+
+### Claude Code
+
+```sh
+claude mcp add melcloud-home -- ~/.cargo/bin/mcp-melcloud-home
 ```
 
 ## Reverse-engineering helper
@@ -149,9 +162,10 @@ The tests run the whole sign-in, token rotation and recovery logic against an in
 
 - [x] Verify the sign-in and `/context` on a real air-to-water unit, and record it in the API notes.
 - [x] The MCP server with `get_status`.
-- [ ] More read tools: energy, water temperatures, error log.
+- [x] More read tools: energy, water temperatures, error log.
+- [x] Claude Desktop extension (`.mcpb`).
 - [ ] Write tools (power, set points, zone mode, hot-water boost) behind `MELCLOUD_ALLOW_WRITE`, with `dry_run` by default and a read-back.
-- [ ] Claude Desktop extension (`.mcpb`), CI and release workflows.
+- [ ] CI and release workflows.
 
 ## Credits
 

@@ -12,4 +12,6 @@ Local stdio MCP server (Rust, rmcp) for the undocumented MELCloud Home API (Mits
 - The refresh token is single-use: the keychain is the only source of truth, read again before every refresh and after a rejected one (another process may have rotated it). Never cache it across requests.
 - Credentials are only ever posted to the identity provider's own login form (see `auth::may_receive_credentials`).
 - Never log or return the password, the tokens, the authorization code or the e-mail; reqwest errors go through `without_url()`.
+- Dates and times are the unit's local ones, sent to the report endpoints without a zone marker. "Today" and "now" come from the machine's clock and zone (no tz database), assumed to be the unit's.
+- A new tool goes in `server.rs` (router and `run`), in `mcpb/manifest.json` and in the README table.
 - Before committing: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`.
