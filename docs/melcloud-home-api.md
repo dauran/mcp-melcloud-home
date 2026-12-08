@@ -389,7 +389,7 @@ GET /monitor/atwunit/<unitId>/errorlog
 
 ## Writes 🔍
 
-Not implemented yet. This is production heating equipment: only fields and values the official apps send are to be used, never out-of-range or experimental ones.
+This is production heating equipment: only fields and values the official apps send are to be used, never out-of-range or experimental ones. Nothing in this section has been confirmed by this server on a real unit yet.
 
 ### `PUT /monitor/atwunit/<unitId>`
 
@@ -413,10 +413,16 @@ JSON body with every field present, `null` meaning "leave as is":
 ```
 
 - `200` with an empty body. The new state shows in `/context` afterwards.
-- `operationModeZone*` takes the zone modes listed above; there is no `CoolCurve`. **The sources disagree on the casing**: two clients send the names as `/context` reports them (`HeatRoomTemperature`), the third states that the endpoint only accepts camelCase (`heatRoomTemperature`) and answers a bare `400` to PascalCase, "live-probed". To settle with a capture of the app before any write tool sends a mode.
+- `operationModeZone*` takes the zone modes listed above; there is no `CoolCurve`. **The sources disagree on the casing**: two clients send the names as `/context` reports them (`HeatRoomTemperature`), the third states that the endpoint only accepts camelCase (`heatRoomTemperature`) and answers a bare `400` to PascalCase, "live-probed". A refused request changes nothing, so this server sends camelCase and, on a `400`, the PascalCase spelling once; it logs on stderr which one was accepted.
 - Zone targets in 0.5 °C steps when `hasHalfDegrees`, else 1 °C; cooling always 1 °C.
 - The four `set…FlowTemperature…` fields: the iOS app never sends them, and a write in room mode was reported to change nothing. To be left `null`.
 - For air-to-air units the server has been seen answering `200` and silently dropping a combination it cannot honour; nothing equivalent is recorded for air-to-water units.
+
+### What this server does
+
+- Builds the body above with every field, `null` everywhere except what changes. `inStandbyMode` and the four `set…FlowTemperature…` fields are never set.
+- Before sending: the unit must be connected, the zone and the mode must exist on it (`hasZone2`, `HasCoolingMode`, `hasThermostatZone*`), a room target must be inside `minSetTemperature`–`maxSetTemperature` (10–30 °C when those are implausible) and on the unit's step. A value `/context` already shows is not sent.
+- After a `200`: reads `/context` again after 2 s, and once more 4 s later if the change is not there, then reports whether it is.
 
 ### Others
 

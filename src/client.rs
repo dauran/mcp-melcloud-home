@@ -16,7 +16,7 @@
 use std::fmt;
 use std::time::{Duration, Instant};
 
-use reqwest::{StatusCode, Url, header};
+use reqwest::{Method, StatusCode, Url, header};
 use serde_json::Value;
 use tokio::sync::Mutex;
 
@@ -34,6 +34,8 @@ const EARLY_RENEW_SECS: u64 = 60;
 pub enum ApiError {
     /// The sign-in was refused, or the token was rejected even after a renewal.
     Auth(String),
+    /// HTTP 400: the API refused the request as it was written. Nothing was changed.
+    BadRequest(String),
     /// Anything else (network, unavailable service, unexpected payload).
     Other(String),
 }
@@ -42,7 +44,7 @@ impl fmt::Display for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ApiError::Auth(m) => write!(f, "authentication error: {m}"),
-            ApiError::Other(m) => f.write_str(m),
+            ApiError::BadRequest(m) | ApiError::Other(m) => f.write_str(m),
         }
     }
 }
@@ -145,20 +147,46 @@ impl Client {
         Ok(adopt(&mut state, tokens, Renewal::SignedIn("--login")))
     }
 
+    pub fn config(&self) -> &Config {
+        &self.cfg
+    }
+
     /// `GET {base}{path}?{query}`, as JSON (`null` for an empty body).
     pub async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Value> {
+        self.request(Method::GET, path, query, None).await
+    }
+
+    /// `PUT {base}{path}` with a JSON body. Sent once: only a `401`, which means the
+    /// request was not processed, is retried (with a fresh token).
+    pub async fn put(&self, path: &str, body: &Value) -> Result<Value> {
+        self.request(Method::PUT, path, &[], Some(body)).await
+    }
+
+    async fn request(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<&Value>,
+    ) -> Result<Value> {
         let url = api_url(&self.cfg.base_url, path, query)?;
         let mut state = self.state.lock().await;
         let mut renewed = false;
         loop {
             let token = self.access_token(&mut state).await?;
             self.pace(&mut state).await;
-            let resp = self
+            let mut req = self
                 .http
-                .get(url.clone())
+                .request(method.clone(), url.clone())
                 .header(header::AUTHORIZATION, format!("Bearer {token}"))
                 .header(header::ACCEPT, "application/json")
-                .header(header::USER_AGENT, &self.cfg.user_agent)
+                .header(header::USER_AGENT, &self.cfg.user_agent);
+            if let Some(body) = body {
+                req = req
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(body.to_string());
+            }
+            let resp = req
                 .send()
                 .await
                 .map_err(|e| other(format!("MELCloud Home request: {}", e.without_url())))?;
@@ -257,9 +285,18 @@ impl Client {
     }
 
     #[cfg(test)]
-    fn without_pacing(mut self) -> Self {
+    pub fn without_pacing(mut self) -> Self {
         self.min_interval = Duration::ZERO;
         self
+    }
+
+    /// Test aid: behave as if signed in, with this access token.
+    #[cfg(test)]
+    pub async fn assume_signed_in(&self, token: &str) {
+        self.state.lock().await.access = Some(Access {
+            token: token.to_owned(),
+            stale_at: Instant::now() + Duration::from_secs(3600),
+        });
     }
 
     /// Test aid: make the access token look expired.
@@ -326,6 +363,14 @@ fn interpret(
         StatusCode::UNAUTHORIZED => {
             ApiError::Auth("MELCloud Home rejects the access token, even after renewing it".into())
         }
+        StatusCode::BAD_REQUEST => ApiError::BadRequest(format!(
+            "{path}: MELCloud Home refused the request (HTTP 400{})",
+            if text.trim().is_empty() {
+                String::new()
+            } else {
+                format!(": {}", snippet(text, 160))
+            }
+        )),
         StatusCode::FORBIDDEN => other(format!("{path}: access denied (HTTP 403)")),
         StatusCode::NOT_FOUND => other(format!("{path}: not found (HTTP 404)")),
         StatusCode::TOO_MANY_REQUESTS => other(match retry_after {
@@ -388,6 +433,9 @@ mod tests {
         authorize_to: Option<String>,
         /// End with a `200` page carrying the app link, instead of a `302` to it.
         code_in_page: bool,
+        /// Bodies received by `PUT /monitor/atwunit/u1`, and the status to answer.
+        puts: Vec<String>,
+        put_status: Option<u16>,
     }
 
     fn login_page(error: bool) -> Response {
@@ -500,6 +548,20 @@ mod tests {
                 match &idp.access {
                     Some(token) if bearer == format!("Bearer {token}") => {
                         Response::json(200, r#"{"buildings":[{"name":"Home"}]}"#)
+                    }
+                    _ => Response::json(401, ""),
+                }
+            }
+            ("PUT", "/monitor/atwunit/u1") => {
+                let bearer = req.header("authorization").unwrap_or_default();
+                match &idp.access {
+                    Some(token) if bearer == format!("Bearer {token}") => {
+                        assert_eq!(req.header("content-type"), Some("application/json"));
+                        idp.puts.push(req.body.clone());
+                        match idp.put_status {
+                            Some(status) => Response::json(status, "").status(status),
+                            None => Response::json(200, ""),
+                        }
                     }
                     _ => Response::json(401, ""),
                 }
@@ -737,6 +799,55 @@ mod tests {
             (idp.api_calls, idp.refresh_attempts, idp.password_posts),
             (2, 1, 1)
         );
+    }
+
+    #[tokio::test]
+    async fn a_put_sends_its_json_body_once() {
+        let fx = Fixture::new(Idp::default(), None).await;
+        let client = fx.client();
+        client.sign_in(&creds()).await.unwrap();
+        let body = serde_json::json!({"power": null, "setTemperatureZone1": 20.5});
+        let out = client.put("/monitor/atwunit/u1", &body).await.unwrap();
+        assert_eq!(out, Value::Null);
+        assert_eq!(fx.idp().puts, [body.to_string()]);
+    }
+
+    #[tokio::test]
+    async fn a_refused_put_is_a_bad_request_and_is_not_repeated() {
+        let idp = Idp {
+            put_status: Some(400),
+            ..Idp::default()
+        };
+        let fx = Fixture::new(idp, None).await;
+        let client = fx.client();
+        client.sign_in(&creds()).await.unwrap();
+        let err = client
+            .put(
+                "/monitor/atwunit/u1",
+                &serde_json::json!({"operationModeZone1": "Nope"}),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, ApiError::BadRequest(m) if m.contains("HTTP 400")),
+            "{err}"
+        );
+        assert_eq!(fx.idp().puts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_put_with_a_dead_token_is_sent_again_after_the_renewal() {
+        let fx = Fixture::new(Idp::default(), None).await;
+        let client = fx.client();
+        client.sign_in(&creds()).await.unwrap();
+        fx.idp().access = Some("revoked-elsewhere".into());
+        client
+            .put("/monitor/atwunit/u1", &serde_json::json!({"power": true}))
+            .await
+            .unwrap();
+        // The first attempt was refused before reaching the unit: one write went through.
+        let idp = fx.idp();
+        assert_eq!((idp.puts.len(), idp.refresh_attempts), (1, 1));
     }
 
     #[tokio::test]

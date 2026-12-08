@@ -5,7 +5,7 @@
   "display_name": "MELCloud Home",
   "version": "0.1.0",
   "description": "Mitsubishi Electric heat pumps on MELCloud Home: state, water temperatures and energy.",
-  "long_description": "Local MCP server for MELCloud Home (the mobile app's backend), mainly for air-to-water heat pumps (Ecodan). Reads the current state of each unit, the history of its water and outdoor temperatures, the electricity consumed and heat produced, and its error log. Read-only for now. It signs in with the account stored in the macOS keychain by `mcp-melcloud-home --login`: see the README.",
+  "long_description": "Local MCP server for MELCloud Home (the mobile app's backend), mainly for air-to-water heat pumps (Ecodan). Reads the current state of each unit, the history of its water and outdoor temperatures, the electricity consumed and heat produced, and its error log. Can also change the heating zones when control is enabled (off by default, dry run first). It signs in with the account stored in the macOS keychain by `mcp-melcloud-home --login`: see the README.",
   "author": {
     "name": "Arnaud Jeulin",
     "email": "arnaud@dauran.com",
@@ -21,16 +21,29 @@
     "entry_point": "server/mcp-melcloud-home",
     "mcp_config": {
       "command": "${__dirname}/server/mcp-melcloud-home",
-      "args": []
+      "args": [],
+      "env": {
+        "MELCLOUD_ALLOW_WRITE": "${user_config.allow_write}"
+      }
     }
   },
   "tools": [
     { "name": "get_status", "description": "Current state of each unit: activity, room temperatures and targets per zone, outdoor temperature, faults" },
     { "name": "get_temperatures", "description": "Water and outdoor temperatures over one day, with what the unit was doing" },
     { "name": "get_energy", "description": "Electricity consumed and heat produced in kWh, per hour or per day" },
-    { "name": "get_error_log", "description": "Faults recorded by the unit" }
+    { "name": "get_error_log", "description": "Faults recorded by the unit" },
+    { "name": "set_zone", "description": "Change a heating zone: room target and/or driving mode (only when control is enabled)" }
   ],
   "compatibility": {
     "platforms": ["darwin"]
+  },
+  "user_config": {
+    "allow_write": {
+      "type": "boolean",
+      "title": "Enable control tools",
+      "description": "Expose set_zone. It defaults to a dry run, but can change what the heat pump does.",
+      "default": false,
+      "required": false
+    }
   }
 }

@@ -4,6 +4,7 @@ mod auth;
 mod client;
 mod config;
 mod context;
+mod control;
 mod energy;
 #[cfg(test)]
 mod mock;
@@ -43,6 +44,7 @@ const HELP: &str = concat!(
     "Environment (all optional; the account defaults to the macOS keychain):\n",
     "  MELCLOUD_ACCOUNT           account e-mail (with MELCLOUD_PASSWORD, or to prefill --login)\n",
     "  MELCLOUD_PASSWORD          password: nothing is stored, the token stays in memory\n",
+    "  MELCLOUD_ALLOW_WRITE       1 to expose the control tools (default: off)\n",
     "  MELCLOUD_KEYCHAIN_SERVICE  keychain service name (default: mcp-melcloud-home)\n",
     "  MELCLOUD_USER_AGENT        User-Agent (default: mcp-melcloud-home/<version>)\n",
     "  MELCLOUD_BASE_URL          API base (default: https://mobile.bff.melcloudhome.com)\n",

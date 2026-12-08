@@ -57,30 +57,7 @@ fn air_to_water(u: &Unit<'_>) -> Value {
         out.insert("outdoor_c".into(), v);
     }
 
-    let mut zones = Vec::new();
-    for n in 1..=2 {
-        if n == 2 && flag("hasZone2") != Some(true) {
-            continue;
-        }
-        let mut zone = Map::new();
-        zone.insert("zone".into(), n.into());
-        if let Some(mode) = s
-            .get(&format!("OperationModeZone{n}"))
-            .and_then(Value::as_str)
-        {
-            zone.insert("mode".into(), zone_mode(mode).into());
-        }
-        if let Some(v) = get(&format!("RoomTemperatureZone{n}")) {
-            zone.insert("room_c".into(), v);
-        }
-        if let Some(v) = get(&format!("SetTemperatureZone{n}")) {
-            zone.insert("target_c".into(), v);
-        }
-        if zone.len() > 1 {
-            zones.push(Value::Object(zone));
-        }
-    }
-    out.insert("zones".into(), zones.into());
+    out.insert("zones".into(), zones(u).into());
 
     // A unit without a tank still reports tank settings (a flat 25 °C placeholder and a
     // target): only the capability says whether there is one.
@@ -130,6 +107,38 @@ fn air_to_water(u: &Unit<'_>) -> Value {
     Value::Object(out)
 }
 
+/// The heating zones of an air-to-water unit: how each is driven, its room temperature and
+/// its target.
+pub fn zones(u: &Unit<'_>) -> Vec<Value> {
+    let s = u.settings();
+    let mut zones = Vec::new();
+    for n in 1..=2 {
+        if n == 2 && u.capability("hasZone2").and_then(Value::as_bool) != Some(true) {
+            continue;
+        }
+        let mut zone = Map::new();
+        zone.insert("zone".into(), n.into());
+        if let Some(mode) = s
+            .get(&format!("OperationModeZone{n}"))
+            .and_then(Value::as_str)
+        {
+            zone.insert("mode".into(), zone_mode(mode).into());
+        }
+        for (setting, key) in [
+            ("RoomTemperatureZone", "room_c"),
+            ("SetTemperatureZone", "target_c"),
+        ] {
+            if let Some(v) = s.get(&format!("{setting}{n}")).filter(|v| !v.is_null()) {
+                zone.insert(key.into(), v.clone());
+            }
+        }
+        if zone.len() > 1 {
+            zones.push(Value::Object(zone));
+        }
+    }
+    zones
+}
+
 /// Whether the unit has energy figures, and of which kind: `measured`, `estimated` (by
 /// the unit itself, indicative) or `none`.
 pub fn energy_reports(u: &Unit<'_>) -> &'static str {
@@ -161,7 +170,7 @@ fn air_to_air(u: &Unit<'_>) -> Value {
 }
 
 /// `OperationMode` is what the unit is doing right now, not a setting.
-fn activity(mode: &str) -> String {
+pub fn activity(mode: &str) -> String {
     match mode {
         "Stop" => "idle".to_owned(),
         other => snake(other),
@@ -169,7 +178,7 @@ fn activity(mode: &str) -> String {
 }
 
 /// How a zone is driven.
-fn zone_mode(mode: &str) -> String {
+pub fn zone_mode(mode: &str) -> String {
     match mode {
         "HeatRoomTemperature" => "room".to_owned(),
         "HeatFlowTemperature" => "flow".to_owned(),

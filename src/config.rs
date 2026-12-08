@@ -27,6 +27,8 @@ pub struct Config {
     pub keychain_service: String,
     pub user_agent: String,
     pub timeout_secs: u64,
+    /// `MELCLOUD_ALLOW_WRITE`: expose the tools that change what the unit does.
+    pub allow_write: bool,
 }
 
 impl Config {
@@ -43,6 +45,8 @@ impl Config {
             timeout_secs: var("MELCLOUD_TIMEOUT_SECS")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(20),
+            allow_write: var("MELCLOUD_ALLOW_WRITE")
+                .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes")),
         }
     }
 }

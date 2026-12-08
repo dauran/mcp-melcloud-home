@@ -4,7 +4,7 @@ A small, local [MCP](https://modelcontextprotocol.io) server for **MELCloud Home
 
 The focus is **air-to-water heat pumps** (Ecodan): state and set points, hot-water tank, energy consumed and produced, water temperatures, and control.
 
-> 🚧 **Work in progress.** The server signs in the way the app does and reads the state and the history of an air-to-water unit. Control comes next, once the write endpoint has been checked against a real unit.
+> 🚧 **Work in progress.** The server signs in the way the app does, reads the state and the history of an air-to-water unit, and can change its heating zones when control is enabled. The control tools have not been confirmed against a real unit yet.
 
 > ⚠️ The MELCloud Home API is **undocumented**. What is known about it comes from other open-source clients and is recorded in [`docs/melcloud-home-api.md`](docs/melcloud-home-api.md), where each item is marked as verified by this server or not. It may break when Mitsubishi changes its backend.
 
@@ -16,6 +16,12 @@ The focus is **air-to-water heat pumps** (Ecodan): state and set points, hot-wat
 | `get_temperatures` | Water temperatures (flow and return, overall and per zone, tank when there is one) and outdoor temperature over one day, in rows of 1 to 120 minutes, with what the unit was doing (heating, hot water…) |
 | `get_energy` | Electricity consumed and heat produced in kWh, per hour or per day, with the COP; says whether the unit measures or estimates them |
 | `get_error_log` | Faults recorded by the unit: time, manufacturer code, reason, when it cleared |
+
+Control tools, **off by default** (see [Control](#control)):
+
+| Tool | What it does |
+|---|---|
+| `set_zone` | Change a heating zone: its room target and/or the way it is driven (room thermostat, fixed flow temperature, weather curve) |
 
 Outputs are compact JSON without internal ids. Example:
 
@@ -97,7 +103,7 @@ Run `--login` once first (above): whatever the client, the server finds the acco
 open target/mcp-melcloud-home.mcpb
 ```
 
-Claude Desktop shows an install dialog. There is nothing to fill in. Update the extension by re-running the script and opening the new bundle.
+Claude Desktop shows an install dialog. There is nothing to fill in; "Enable control tools" is off unless you turn it on. Update the extension by re-running the script and opening the new bundle.
 
 ### Claude Desktop: manual config
 
@@ -118,6 +124,25 @@ Use an absolute path (no `~`).
 ```sh
 claude mcp add melcloud-home -- ~/.cargo/bin/mcp-melcloud-home
 ```
+
+## Control
+
+The control tools change what a real heating system does. They are not registered unless `MELCLOUD_ALLOW_WRITE=1` is set (in the extension: the "Enable control tools" setting).
+
+- **Dry run by default.** A call returns what would change and the current state without sending anything; it has to be repeated with `dry_run: false` to act.
+- **Checked against the unit.** Only fields the official app sends, only values inside the unit's own range and step (`limits` in `get_status`), nothing for a zone or a mode the unit does not have, nothing when the unit is offline.
+- **No needless write.** A value that is already set is not sent.
+- **Read back.** After a write the state is read again (twice at most, a few seconds apart) and the answer says whether the unit shows the change.
+- **Notes.** The answer flags what can surprise: an active schedule that may override the change, a room target on a zone that is not driven by the room temperature.
+
+```sh
+MELCLOUD_ALLOW_WRITE=1 mcp-melcloud-home --tool set_zone '{"zone": 1, "target_c": 19.5}'
+# {"dry_run":true,"unit":"Heat pump","would_change":{"zone":1,"target_c":{"from":21.0,"to":19.5}},"current":{…},"notes":[…]}
+MELCLOUD_ALLOW_WRITE=1 mcp-melcloud-home --tool set_zone '{"zone": 1, "target_c": 19.5, "dry_run": false}'
+# {"dry_run":false,"unit":"Heat pump","changed":{…},"applied":true,"before":{…},"after":{…},"notes":[…]}
+```
+
+`--call` stays read-only whatever the setting.
 
 ## Reverse-engineering helper
 
@@ -142,6 +167,7 @@ All optional.
 |---|---|---|
 | `MELCLOUD_ACCOUNT` | – | Account e-mail: with `MELCLOUD_PASSWORD`, or to prefill `--login` |
 | `MELCLOUD_PASSWORD` | – | Password. Bypasses the keychain: nothing is stored |
+| `MELCLOUD_ALLOW_WRITE` | off | `1` to expose the control tools |
 | `MELCLOUD_KEYCHAIN_SERVICE` | `mcp-melcloud-home` | Keychain service name |
 | `MELCLOUD_USER_AGENT` | `mcp-melcloud-home/<version>` | `User-Agent` sent to MELCloud Home |
 | `MELCLOUD_BASE_URL` | `https://mobile.bff.melcloudhome.com` | API base |
@@ -164,7 +190,8 @@ The tests run the whole sign-in, token rotation and recovery logic against an in
 - [x] The MCP server with `get_status`.
 - [x] More read tools: energy, water temperatures, error log.
 - [x] Claude Desktop extension (`.mcpb`).
-- [ ] Write tools (power, set points, zone mode, hot-water boost) behind `MELCLOUD_ALLOW_WRITE`, with `dry_run` by default and a read-back.
+- [x] Zone control (`set_zone`) behind `MELCLOUD_ALLOW_WRITE`, with `dry_run` by default and a read-back.
+- [ ] Confirm the control tools on a real unit; hot-water control (target, boost) on a unit that has a tank.
 - [ ] CI and release workflows.
 
 ## Credits
