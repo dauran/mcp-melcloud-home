@@ -23,7 +23,7 @@ use tokio::sync::Mutex;
 use crate::auth::{self, AuthError, Tokens};
 use crate::config::Config;
 use crate::session::{Credentials, Store};
-use crate::util::snippet;
+use crate::util::{redact_ids, snippet};
 
 /// Minimum spacing between two API requests.
 const MIN_INTERVAL: Duration = Duration::from_millis(500);
@@ -308,6 +308,9 @@ fn interpret(
     path: &str,
     text: &str,
 ) -> Result<Value> {
+    // Paths and error bodies can carry unit ids: none goes into a message.
+    let path = &redact_ids(path);
+    let snippet = |text: &str, max: usize| redact_ids(&snippet(text, max));
     if status.is_success() {
         if text.trim().is_empty() {
             return Ok(Value::Null);
@@ -840,5 +843,25 @@ mod tests {
             interpret(StatusCode::NOT_FOUND, None, "/nope", ""),
             Err(ApiError::Other(m)) if m.contains("/nope")
         ));
+        // No unit id in what the model reads, from the path or from the body.
+        let id = "99999999-8888-7777-6666-555555555555";
+        for status in [
+            StatusCode::NOT_FOUND,
+            StatusCode::BAD_GATEWAY,
+            StatusCode::CONFLICT,
+        ] {
+            let err = interpret(
+                status,
+                None,
+                &format!("/monitor/atwunit/{id}/errorlog"),
+                &format!("unit {id} is busy"),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(
+                !err.contains("9999") && err.contains("/monitor/atwunit/…/errorlog"),
+                "{err}"
+            );
+        }
     }
 }

@@ -196,6 +196,45 @@ pub fn html_unescape(text: &str) -> String {
     out
 }
 
+/// `text` with every UUID replaced by `…`: unit and building ids are in the paths of some
+/// endpoints, and must not reach an error message the model reads.
+pub fn redact_ids(text: &str) -> String {
+    const GROUPS: [usize; 5] = [8, 4, 4, 4, 12];
+    let bytes = text.as_bytes();
+    let is_uuid_at = |start: usize| -> bool {
+        let mut at = start;
+        for (i, len) in GROUPS.iter().enumerate() {
+            if i > 0 {
+                if bytes.get(at) != Some(&b'-') {
+                    return false;
+                }
+                at += 1;
+            }
+            let Some(group) = bytes.get(at..at + len) else {
+                return false;
+            };
+            if !group.iter().all(u8::is_ascii_hexdigit) {
+                return false;
+            }
+            at += len;
+        }
+        true
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while at < text.len() {
+        if text.is_char_boundary(at) && is_uuid_at(at) {
+            out.push('…');
+            at += 36;
+        } else {
+            let ch = text[at..].chars().next().unwrap_or(' ');
+            out.push(ch);
+            at += ch.len_utf8();
+        }
+    }
+    out
+}
+
 /// At most `max` characters of `text`, on one line: for error messages.
 pub fn snippet(text: &str, max: usize) -> String {
     let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -304,6 +343,29 @@ mod tests {
         assert_eq!(html_unescape("&#x2F;x&#x3F;y&#x3D;1"), "/x?y=1");
         assert_eq!(html_unescape("AT&T &unknown; &"), "AT&T &unknown; &");
         assert_eq!(html_unescape("plain"), "plain");
+    }
+
+    #[test]
+    fn redacts_uuids() {
+        assert_eq!(
+            redact_ids("/monitor/atwunit/99999999-8888-7777-6666-555555555555/errorlog"),
+            "/monitor/atwunit/…/errorlog"
+        );
+        assert_eq!(
+            redact_ids(
+                "unit AAAAAAAA-bbbb-CCCC-dddd-eeeeeeeeeeee and é 11111111-2222-3333-4444-555555555555."
+            ),
+            "unit … and é …."
+        );
+        for same in [
+            "/context",
+            "",
+            "12345678-1234-1234-1234-12345678901",
+            "été-là",
+            "zzzzzzzz-8888-7777-6666-555555555555",
+        ] {
+            assert_eq!(redact_ids(same), same);
+        }
     }
 
     #[test]
