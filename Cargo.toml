@@ -1,0 +1,38 @@
+[package]
+name = "mcp-melcloud-home"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Lightweight local MCP server for MELCloud Home (Mitsubishi Electric heat pumps): state, energy, temperatures and control"
+license = "MIT"
+repository = "https://github.com/dauran/mcp-melcloud-home"
+readme = "README.md"
+keywords = ["mcp", "melcloud", "mitsubishi", "heat-pump", "ecodan"]
+categories = ["command-line-utilities"]
+
+[dependencies]
+base64 = "0.23"
+form_urlencoded = "1.2"
+getrandom = "0.4"
+libc = "0.2.191"
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.11.3"
+tokio = { version = "1", features = ["rt", "macros", "sync", "time"] }
+
+# macOS: native TLS (Security.framework) keeps the binary small and avoids bundling a crypto stack.
+[target.'cfg(target_os = "macos")'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+
+[dev-dependencies]
+# The auth flow is tested against an in-process mock of the identity server.
+tokio = { version = "1", features = ["net", "io-util"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -1,0 +1,14 @@
+# mcp-melcloud-home
+
+Local stdio MCP server (Rust, rmcp) for the undocumented MELCloud Home API (Mitsubishi Electric heat pumps), as the mobile app uses it.
+
+- Docs, comments and commit messages in English. Conventional Commits (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `ci:`, `chore:`).
+- Keep it light: single-threaded Tokio runtime, no background tasks, no polling, no WebSocket, no new heavy dependencies (no cookie store, no regex, no HTML parser: the login flow hand-rolls what it needs in `auth.rs`).
+- API knowledge lives in `docs/melcloud-home-api.md`: update it whenever an endpoint or a behaviour is verified (🔍 → ✅, with the date). Examples there and test fixtures use made-up values, never real ids, names or readings.
+- Tool outputs: compact JSON, readable keys, numbers not numeric strings, no internal ids, e-mail or credentials.
+- This is production heating equipment. Write tools stay behind `MELCLOUD_ALLOW_WRITE`, default to `dry_run`, only send fields and values the official app sends, validate them against the unit's capabilities and read `/context` back after writing. `--call` stays `GET`-only.
+- Stay close to what the app does: same parameters, same range sizes (one local day per report request), at least 0.5 s between API requests.
+- The refresh token is single-use: the keychain is the only source of truth, read again before every refresh and after a rejected one (another process may have rotated it). Never cache it across requests.
+- Credentials are only ever posted to the identity provider's own login form (see `auth::may_receive_credentials`).
+- Never log or return the password, the tokens, the authorization code or the e-mail; reqwest errors go through `without_url()`.
+- Before committing: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`.
