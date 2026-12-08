@@ -37,6 +37,11 @@ impl<'a> Unit<'a> {
             .unwrap_or("")
     }
 
+    /// What every other endpoint takes as `unitId`. Never shown to the model.
+    pub fn id(&self) -> Option<&'a str> {
+        self.raw.get("id").and_then(Value::as_str)
+    }
+
     /// `settings` as a map of typed values.
     pub fn settings(&self) -> Map<String, Value> {
         self.raw
@@ -101,6 +106,16 @@ pub fn select<'a, 'u>(
         return Err(format!("no unit named '{name}' ({})", names(units)));
     }
     Ok(found)
+}
+
+/// Exactly one unit: the named one, or the only one of the account.
+pub fn pick<'a, 'u>(units: &'u [Unit<'a>], name: Option<&str>) -> Result<&'u Unit<'a>, String> {
+    let found = select(units, name)?;
+    match found.as_slice() {
+        [unit] => Ok(unit),
+        [] => Err("this account has no unit".to_owned()),
+        _ => Err(format!("several units match: name one ({})", names(units))),
+    }
 }
 
 fn names(units: &[Unit<'_>]) -> String {
@@ -299,6 +314,7 @@ mod tests {
                 ("Shared", "Office", Kind::AirToAir),
             ]
         );
+        assert_eq!(units[0].id(), Some("99999999-8888-7777-6666-555555555555"));
         assert_eq!(units[0].settings()["Power"], true);
         assert_eq!(units[0].capability("hasZone2"), Some(&json!(true)));
         assert_eq!(units[2].capability("hasZone2"), None);
@@ -320,5 +336,15 @@ mod tests {
             err.contains("'Garage'") && err.contains("'Annexe'"),
             "{err}"
         );
+
+        assert_eq!(pick(&units, Some("annexe")).unwrap().name(), "Annexe");
+        let err = pick(&units, None).unwrap_err();
+        assert!(err.contains("several") && err.contains("'Office'"), "{err}");
+        // No id in the messages.
+        assert!(!err.contains("9999"));
+
+        let one = &units[..1];
+        assert_eq!(pick(one, None).unwrap().name(), "Heat pump");
+        assert!(pick(&[], None).unwrap_err().contains("no unit"));
     }
 }

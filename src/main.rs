@@ -32,7 +32,8 @@ const HELP: &str = concat!(
     "  --login                ask for the e-mail and password, sign in, store them (keychain)\n",
     "  --logout               remove the stored account\n",
     "  --check                sign in or renew the token, print the units' status\n",
-    "  --call <path> [k=v]…   raw GET on the API, prints the JSON (reverse-engineering aid)\n",
+    "  --call <path> [k=v]…   raw GET on the API, prints the JSON (reverse-engineering aid);\n",
+    "                         {unit} or {unit:Name} stands for a unit's id\n",
     "  --version              print version\n\n",
     "Environment (all optional; the account defaults to the macOS keychain):\n",
     "  MELCLOUD_ACCOUNT           account e-mail (with MELCLOUD_PASSWORD, or to prefill --login)\n",
@@ -176,8 +177,20 @@ async fn check(client: &Client) -> CliResult {
 
 /// `--call <path> k=v…`: one raw `GET`, pretty-printed. The output is the API's own
 /// (ids, names, e-mail): keep it out of bug reports and commits.
+///
+/// `{unit}` in the path or in a value stands for the id of the account's only unit,
+/// `{unit:Name}` for the id of the unit with that name: ids never need copying around.
 async fn call(client: &Client, args: &[String]) -> CliResult {
-    let path = args.first().ok_or("usage: --call <path> [key=value]…")?;
+    let usage = "usage: --call <path> [key=value]…";
+    let mut args: Vec<String> = args.to_vec();
+    if args.iter().any(|a| a.contains("{unit")) {
+        let context = client.get("/context", &[]).await?;
+        let units = context::units(&context);
+        for arg in &mut args {
+            *arg = fill_unit(arg, &units)?;
+        }
+    }
+    let path = args.first().ok_or(usage)?;
     let mut query = Vec::new();
     for a in &args[1..] {
         let pair = a
@@ -188,6 +201,32 @@ async fn call(client: &Client, args: &[String]) -> CliResult {
     let v = client.get(path, &query).await?;
     println!("{}", serde_json::to_string_pretty(&v)?);
     Ok(())
+}
+
+/// Replace every `{unit}` / `{unit:Name}` of `text` with the unit's id.
+fn fill_unit(text: &str, units: &[context::Unit<'_>]) -> Result<String, String> {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("{unit") {
+        let end = start
+            + rest[start..]
+                .find('}')
+                .ok_or_else(|| format!("'{text}': unclosed {{unit…}}"))?;
+        let name = match &rest[start + "{unit".len()..end] {
+            "" => None,
+            named => Some(
+                named
+                    .strip_prefix(':')
+                    .ok_or_else(|| format!("'{text}': expected {{unit}} or {{unit:Name}}"))?,
+            ),
+        };
+        let unit = context::pick(units, name)?;
+        out.push_str(&rest[..start]);
+        out.push_str(unit.id().ok_or("this unit has no id in /context")?);
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
 }
 
 /// Ask one line on the terminal (prompt on stderr, echo off for a secret). When stdin is
@@ -232,5 +271,43 @@ fn echo_restore(saved: &libc::termios) {
     // SAFETY: restores settings previously read by `tcgetattr` on the same descriptor.
     unsafe {
         libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, saved);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fills_unit_placeholders() {
+        let context = context::fixtures::context();
+        let units = context::units(&context);
+        let annexe = "77777777-8888-7777-6666-555555555555";
+        assert_eq!(
+            fill_unit("/monitor/atwunit/{unit:Annexe}/errorlog", &units).unwrap(),
+            format!("/monitor/atwunit/{annexe}/errorlog")
+        );
+        assert_eq!(
+            fill_unit("unitId={unit:annexe}", &units).unwrap(),
+            format!("unitId={annexe}")
+        );
+        assert_eq!(fill_unit("period=Daily", &units).unwrap(), "period=Daily");
+        // Several units: `{unit}` alone is ambiguous.
+        assert!(
+            fill_unit("unitId={unit}", &units)
+                .unwrap_err()
+                .contains("several")
+        );
+        assert_eq!(
+            fill_unit("unitId={unit}", &units[..1]).unwrap(),
+            "unitId=99999999-8888-7777-6666-555555555555"
+        );
+        assert!(
+            fill_unit("{unit:Garage}", &units)
+                .unwrap_err()
+                .contains("'Garage'")
+        );
+        assert!(fill_unit("{unitX}", &units).is_err());
+        assert!(fill_unit("{unit", &units).is_err());
     }
 }

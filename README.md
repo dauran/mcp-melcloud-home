@@ -97,9 +97,12 @@ Claude Desktop (`claude_desktop_config.json`), with the absolute path of the bin
 
 ```sh
 mcp-melcloud-home --call /context
-mcp-melcloud-home --call /report/v1/combined-energy unitId=<unit id> period=Daily \
+mcp-melcloud-home --call '/monitor/atwunit/{unit}/errorlog'
+mcp-melcloud-home --call /report/v1/combined-energy 'unitId={unit:Heat pump}' period=Daily \
   from=2026-12-06T23:00:00.0000000Z to=2026-12-07T23:00:00.0000000Z
 ```
+
+`{unit}` stands for the id of the account's only unit and `{unit:Name}` for the id of the unit with that name, so ids never need copying around.
 
 The output is the API's own, with your ids, names and e-mail: keep it out of bug reports and commits. `--call` never writes.
 
