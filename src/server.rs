@@ -11,6 +11,7 @@ use rmcp::{
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
+use serde_json::{Map, Value, json};
 
 use crate::client::Client;
 use crate::context;
@@ -18,7 +19,7 @@ use crate::energy::{self, Granularity, Range};
 use crate::reports;
 use crate::status;
 use crate::temperatures::{self, Window};
-use crate::util::local_now;
+use crate::util::{get_ci, local_now};
 
 type ToolResult = Result<String, String>;
 
@@ -27,7 +28,8 @@ them, mainly air-to-water units (Ecodan): get_status gives the current state of 
 (running or idle, room temperatures and targets per zone, outdoor temperature, hot-water \
 tank when there is one, faults); get_temperatures gives the history of the water temperatures \
 (flow and return, per zone) and of the outdoor temperature over one day; get_energy gives \
-the electricity consumed and the heat produced, per hour or per day. Values come from \
+the electricity consumed and the heat produced, per hour or per day; get_error_log lists \
+the faults the unit recorded. Values come from \
 Mitsubishi's cloud, which the unit updates about once a minute: they can lag slightly. \
 Temperatures are in °C; dates and times are local to the heat pump. Read-only for now: this \
 server cannot change a set point yet. If a tool reports an authentication error, tell the \
@@ -75,6 +77,13 @@ pub struct TemperaturesParams {
     /// small step with a narrow window to look at cycles.
     #[serde(default)]
     pub step_minutes: Option<u32>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct ErrorLogParams {
+    /// Name of the air-to-water unit. Optional when the account has only one.
+    #[serde(default)]
+    pub unit: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -151,6 +160,19 @@ impl MelcloudServer {
     ))]
     async fn get_energy(&self, Parameters(p): Parameters<EnergyParams>) -> ToolResult {
         energy(&self.client, &p).await
+    }
+
+    /// Faults recorded by an air-to-water unit, most recent first (at most 50): `time`,
+    /// the manufacturer's `code`, a `reason` when the cloud gives one, and `cleared` when
+    /// the fault ended. An empty list means the unit never reported a fault. For a fault
+    /// in progress, get_status shows `in_error` and `error_code`.
+    #[tool(annotations(
+        title = "Heat pump error log",
+        read_only_hint = true,
+        open_world_hint = true
+    ))]
+    async fn get_error_log(&self, Parameters(p): Parameters<ErrorLogParams>) -> ToolResult {
+        error_log(&self.client, p.unit.as_deref()).await
     }
 }
 
@@ -232,4 +254,110 @@ pub async fn energy(client: &Client, p: &EnergyParams) -> ToolResult {
         days.push(energy::day(chart, date));
     }
     Ok(energy::shape(unit, figures, &range, &days).to_string())
+}
+
+/// At most this many entries of the error log.
+const MAX_ERRORS: usize = 50;
+
+/// `get_error_log`.
+pub async fn error_log(client: &Client, unit: Option<&str>) -> ToolResult {
+    let context = client
+        .get("/context", &[])
+        .await
+        .map_err(|e| e.to_string())?;
+    let units = context::units(&context);
+    let unit = context::pick_air_to_water(&units, unit)?;
+    let id = unit.id().ok_or("this unit has no id in /context")?;
+    let log = client
+        .get(&format!("/monitor/atwunit/{id}/errorlog"), &[])
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(shape_error_log(unit.name(), &log).to_string())
+}
+
+/// The log is a list of `{timestamp, errorCode, errorReason, clearedTimestamp}`. Only
+/// those four fields are passed on, under readable names.
+fn shape_error_log(unit: &str, log: &Value) -> Value {
+    let mut errors: Vec<Map<String, Value>> = log
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry.is_object())
+        .map(|entry| {
+            let mut out = Map::new();
+            for (key, name) in [
+                ("timestamp", "time"),
+                ("errorCode", "code"),
+                ("errorReason", "reason"),
+                ("clearedTimestamp", "cleared"),
+            ] {
+                let value = get_ci(entry, key).filter(|v| !v.is_null() && *v != &json!(""));
+                if let Some(value) = value {
+                    out.insert(name.into(), value.clone());
+                }
+            }
+            out
+        })
+        .filter(|entry| !entry.is_empty())
+        .collect();
+    // Most recent first: ISO timestamps sort as text.
+    errors.sort_by(|a, b| {
+        let time =
+            |e: &Map<String, Value>| e.get("time").and_then(Value::as_str).map(str::to_owned);
+        time(b).cmp(&time(a))
+    });
+    errors.truncate(MAX_ERRORS);
+    json!({ "unit": unit, "errors": errors })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_error_log_is_an_empty_list() {
+        // The real answer for a unit that never had a fault (2026-12-08).
+        assert_eq!(
+            shape_error_log("Heat pump", &json!([])),
+            json!({"unit": "Heat pump", "errors": []})
+        );
+        assert_eq!(
+            shape_error_log("Heat pump", &Value::Null)["errors"],
+            json!([])
+        );
+    }
+
+    #[test]
+    fn error_log_entries_are_renamed_and_sorted() {
+        // Entry shape as other clients describe it, made-up values.
+        let log = json!([
+            {"timestamp": "2026-11-30T06:02:29Z", "errorCode": "E4", "errorReason": null, "clearedTimestamp": null,
+             "unitId": "99999999-8888-7777-6666-555555555555"},
+            {"Timestamp": "2026-12-02T18:40:00Z", "ErrorCode": "L9", "ErrorReason": "Low flow", "ClearedTimestamp": "2026-12-02T19:05:00Z"},
+            {"timestamp": "", "errorCode": ""},
+            "not an entry"
+        ]);
+        let out = shape_error_log("Heat pump", &log);
+        assert_eq!(
+            out["errors"],
+            json!([
+                {"time": "2026-12-02T18:40:00Z", "code": "L9", "reason": "Low flow", "cleared": "2026-12-02T19:05:00Z"},
+                {"time": "2026-11-30T06:02:29Z", "code": "E4"}
+            ])
+        );
+        assert!(!out.to_string().contains("9999"));
+    }
+
+    #[test]
+    fn the_error_log_is_capped() {
+        let log: Vec<Value> = (0..80)
+            .map(|i| json!({"timestamp": format!("2026-11-{:02}T00:00:{:02}Z", 1 + i % 28, i % 60), "errorCode": "E4"}))
+            .collect();
+        let out = shape_error_log("Heat pump", &Value::Array(log));
+        assert_eq!(out["errors"].as_array().unwrap().len(), MAX_ERRORS);
+        assert_eq!(
+            out["errors"][0]["time"].as_str().unwrap()[..10],
+            *"2026-11-28"
+        );
+    }
 }

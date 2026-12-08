@@ -15,6 +15,7 @@ The focus is **air-to-water heat pumps** (Ecodan): state and set points, hot-wat
 | `get_status` | Current state of each unit: running or idle, power, outdoor temperature, per zone the room temperature, target and driving mode, hot-water tank when there is one, faults, allowed set-point ranges |
 | `get_temperatures` | Water temperatures (flow and return, overall and per zone, tank when there is one) and outdoor temperature over one day, in rows of 1 to 120 minutes, with what the unit was doing (heating, hot water…) |
 | `get_energy` | Electricity consumed and heat produced in kWh, per hour or per day, with the COP; says whether the unit measures or estimates them |
+| `get_error_log` | Faults recorded by the unit: time, manufacturer code, reason, when it cleared |
 
 Outputs are compact JSON without internal ids. Example:
 
