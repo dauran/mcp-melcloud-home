@@ -3,6 +3,7 @@
 mod auth;
 mod client;
 mod config;
+mod context;
 #[cfg(test)]
 mod mock;
 mod session;
@@ -25,7 +26,7 @@ const HELP: &str = concat!(
     "Options:\n",
     "  --login                ask for the e-mail and password, sign in, store them (keychain)\n",
     "  --logout               remove the stored account\n",
-    "  --check                sign in or renew the token and say how it went\n",
+    "  --check                sign in or renew the token, print an overview of the units\n",
     "  --call <path> [k=v]…   raw GET on the API, prints the JSON (reverse-engineering aid)\n",
     "  --version              print version\n\n",
     "Environment (all optional; the account defaults to the macOS keychain):\n",
@@ -128,6 +129,8 @@ async fn login(mut cfg: Config) -> CliResult {
     eprintln!(
         "ok: stored in the keychain (service '{service}'); the server renews its tokens by itself"
     );
+    let context = client.get("/context", &[]).await?;
+    println!("{}", context::overview(&context));
     Ok(())
 }
 
@@ -147,7 +150,7 @@ fn logout(cfg: Config) -> CliResult {
 
 /// `--check`: sanity test from a terminal, before wiring the server into a client.
 async fn check(client: &Client) -> CliResult {
-    client.get("/context", &[]).await?;
+    let context = client.get("/context", &[]).await?;
     if let Some(info) = client.token_info().await {
         let how = match info.renewal {
             Renewal::Refreshed => "token renewed with the stored refresh token".to_owned(),
@@ -158,6 +161,7 @@ async fn check(client: &Client) -> CliResult {
             info.expires_in
         );
     }
+    println!("{}", context::overview(&context));
     Ok(())
 }
 
