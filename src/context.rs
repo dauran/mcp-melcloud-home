@@ -3,65 +3,116 @@
 //!
 //! Shapes as documented in `docs/melcloud-home-api.md`.
 
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
-/// A compact, id-free overview of the account: what `--check` prints.
-pub fn overview(context: &Value) -> Value {
-    // Buildings shared by another account come in a separate list.
-    let buildings: Vec<Value> = ["buildings", "guestBuildings"]
-        .iter()
-        .filter_map(|key| context.get(key)?.as_array())
-        .flatten()
-        .map(|b| {
-            let mut out = Map::new();
-            out.insert("name".into(), b.get("name").cloned().unwrap_or(Value::Null));
-            if let Some(tz) = b.get("timezone").filter(|v| !v.is_null()) {
-                out.insert("timezone".into(), tz.clone());
-            }
-            for (key, label) in [
-                ("airToWaterUnits", "air_to_water"),
-                ("airToAirUnits", "air_to_air"),
-            ] {
-                let units: Vec<Value> = b
-                    .get(key)
-                    .and_then(Value::as_array)
-                    .map(|units| units.iter().map(unit).collect())
-                    .unwrap_or_default();
-                if !units.is_empty() {
-                    out.insert(label.into(), Value::Array(units));
-                }
-            }
-            Value::Object(out)
-        })
-        .collect();
-    json!({ "buildings": buildings })
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    AirToWater,
+    AirToAir,
 }
 
-fn unit(u: &Value) -> Value {
-    let mut out = Map::new();
-    for (key, label) in [
-        ("givenDisplayName", "name"),
-        ("isConnected", "connected"),
-        ("isInError", "in_error"),
-        ("timeZone", "timezone"),
-        ("ftcModel", "ftc_model"),
-        ("scheduleEnabled", "schedule_enabled"),
-    ] {
-        if let Some(v) = u.get(key).filter(|v| !v.is_null()) {
-            out.insert(label.into(), v.clone());
+impl Kind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::AirToWater => "air_to_water",
+            Kind::AirToAir => "air_to_air",
         }
     }
-    if let Some(list) = u.get("settings").and_then(Value::as_array) {
-        out.insert("settings".into(), settings(list));
+}
+
+/// One unit of the account, as `/context` describes it.
+#[derive(Debug, Clone, Copy)]
+pub struct Unit<'a> {
+    pub building: &'a str,
+    pub kind: Kind,
+    pub raw: &'a Value,
+}
+
+impl<'a> Unit<'a> {
+    /// The name the user gave it in the app.
+    pub fn name(&self) -> &'a str {
+        self.raw
+            .get("givenDisplayName")
+            .and_then(Value::as_str)
+            .unwrap_or("")
     }
-    if let Some(caps) = u.get("capabilities").filter(|v| v.is_object()) {
-        out.insert("capabilities".into(), caps.clone());
+
+    /// `settings` as a map of typed values.
+    pub fn settings(&self) -> Map<String, Value> {
+        self.raw
+            .get("settings")
+            .and_then(Value::as_array)
+            .map(|list| settings(list))
+            .unwrap_or_default()
     }
-    Value::Object(out)
+
+    pub fn capability(&self, name: &str) -> Option<&'a Value> {
+        self.raw.get("capabilities")?.get(name)
+    }
+}
+
+/// Every unit of the account, the user's own buildings first, then the shared ones.
+pub fn units(context: &Value) -> Vec<Unit<'_>> {
+    let mut out = Vec::new();
+    for list in ["buildings", "guestBuildings"] {
+        for building in context
+            .get(list)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let name = building.get("name").and_then(Value::as_str).unwrap_or("");
+            for (key, kind) in [
+                ("airToWaterUnits", Kind::AirToWater),
+                ("airToAirUnits", Kind::AirToAir),
+            ] {
+                for raw in building
+                    .get(key)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    out.push(Unit {
+                        building: name,
+                        kind,
+                        raw,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The units a `unit` argument designates: all of them without one, otherwise those with
+/// that name (case-insensitive). An unknown name is an error that lists the real ones.
+pub fn select<'a, 'u>(
+    units: &'u [Unit<'a>],
+    name: Option<&str>,
+) -> Result<Vec<&'u Unit<'a>>, String> {
+    let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) else {
+        return Ok(units.iter().collect());
+    };
+    let found: Vec<&Unit> = units
+        .iter()
+        .filter(|u| u.name().to_lowercase() == name.to_lowercase())
+        .collect();
+    if found.is_empty() {
+        return Err(format!("no unit named '{name}' ({})", names(units)));
+    }
+    Ok(found)
+}
+
+fn names(units: &[Unit<'_>]) -> String {
+    if units.is_empty() {
+        return "this account has no unit".to_owned();
+    }
+    let list: Vec<String> = units.iter().map(|u| format!("'{}'", u.name())).collect();
+    format!("units: {}", list.join(", "))
 }
 
 /// `[{"name":"Power","value":"True"},…]` → `{"Power":true,…}`.
-pub fn settings(list: &[Value]) -> Value {
+pub fn settings(list: &[Value]) -> Map<String, Value> {
     let mut out = Map::new();
     for item in list {
         if let Some(name) = item.get("name").and_then(Value::as_str) {
@@ -71,7 +122,7 @@ pub fn settings(list: &[Value]) -> Value {
             );
         }
     }
-    Value::Object(out)
+    out
 }
 
 /// The API sends every setting as a string: `"True"`, `"21.5"`, `""`, `"HeatCurve"`.
@@ -90,7 +141,7 @@ fn typed(value: &Value) -> Value {
                     && t.chars()
                         .all(|c| c.is_ascii_digit() || c == '.' || c == '-') =>
             {
-                json!(n)
+                Value::from(n)
             }
             _ => Value::String(t.to_owned()),
         },
@@ -98,44 +149,14 @@ fn typed(value: &Value) -> Value {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+pub mod fixtures {
+    use serde_json::{Value, json};
 
-    #[test]
-    fn settings_become_typed_values() {
-        let list = json!([
-            {"name": "Power", "value": "True"},
-            {"name": "InStandbyMode", "value": "False"},
-            {"name": "OperationModeZone1", "value": "HeatCurve"},
-            {"name": "RoomTemperatureZone1", "value": "20.5"},
-            {"name": "SetTankWaterTemperature", "value": "50"},
-            {"name": "OutdoorTemperature", "value": "-3"},
-            {"name": "ErrorCode", "value": ""},
-            {"name": "HasZone2", "value": "None"},
-            {"name": "Odd", "value": "1e3"},
-            {"name": "Already", "value": 7},
-            {"value": "nameless"}
-        ]);
-        assert_eq!(
-            settings(list.as_array().unwrap()),
-            json!({
-                "Power": true,
-                "InStandbyMode": false,
-                "OperationModeZone1": "HeatCurve",
-                "RoomTemperatureZone1": 20.5,
-                "SetTankWaterTemperature": 50.0,
-                "OutdoorTemperature": -3.0,
-                "ErrorCode": null,
-                "HasZone2": "None",
-                "Odd": "1e3",
-                "Already": 7
-            })
-        );
-    }
-
-    #[test]
-    fn the_overview_drops_identifiers() {
-        let context = json!({
+    /// A `/context` with the shape a real account returns (2026-12-08), made-up values:
+    /// an air-to-water unit with two zones and no hot-water tank, a second one with a
+    /// tank, and a shared air-to-air unit.
+    pub fn context() -> Value {
+        json!({
             "id": "11111111-2222-3333-4444-555555555555",
             "firstname": "Jane", "lastname": "Doe", "email": "jane.doe@example.com",
             "buildings": [{
@@ -147,40 +168,157 @@ mod tests {
                     "givenDisplayName": "Heat pump",
                     "macAddress": "AABBCCDDEEFF",
                     "timeZone": "Europe/Paris",
-                    "ftcModel": 3,
+                    "ftcModel": "ftC7",
                     "rssi": -30,
                     "isConnected": true,
                     "isInError": false,
-                    "settings": [{"name": "Power", "value": "True"}],
-                    "capabilities": {"hasHotWater": true, "hasZone2": false}
+                    "scheduleEnabled": true,
+                    "settings": [
+                        {"name": "Power", "value": "True"},
+                        {"name": "InStandbyMode", "value": "False"},
+                        {"name": "OperationMode", "value": "Heating"},
+                        {"name": "HasZone2", "value": "Full"},
+                        {"name": "OperationModeZone1", "value": "HeatRoomTemperature"},
+                        {"name": "RoomTemperatureZone1", "value": "20.5"},
+                        {"name": "SetTemperatureZone1", "value": "21"},
+                        {"name": "ProhibitHotWater", "value": "False"},
+                        {"name": "TankWaterTemperature", "value": "25"},
+                        {"name": "SetTankWaterTemperature", "value": "50"},
+                        {"name": "HasCoolingMode", "value": "False"},
+                        {"name": "ForcedHotWaterMode", "value": "False"},
+                        {"name": "IsInError", "value": "False"},
+                        {"name": "ErrorCode", "value": ""},
+                        {"name": "OutdoorTemperature", "value": "-2"},
+                        {"name": "OperationModeZone2", "value": "HeatCurve"},
+                        {"name": "RoomTemperatureZone2", "value": "18.5"},
+                        {"name": "SetTemperatureZone2", "value": "18"}
+                    ],
+                    "capabilities": {
+                        "hasHotWater": false,
+                        "minSetTankTemperature": 40, "maxSetTankTemperature": 60,
+                        "minSetTemperature": 10, "maxSetTemperature": 30,
+                        "temperatureIncrement": 0.5,
+                        "hasHalfDegrees": true,
+                        "hasZone2": true,
+                        "hasThermostatZone1": true, "hasThermostatZone2": true,
+                        "hasMeasuredEnergyConsumption": false,
+                        "hasMeasuredEnergyProduction": false,
+                        "hasEstimatedEnergyConsumption": true,
+                        "hasEstimatedEnergyProduction": true,
+                        "ftcModel": 5
+                    }
+                }, {
+                    "id": "77777777-8888-7777-6666-555555555555",
+                    "givenDisplayName": "Annexe",
+                    "isConnected": true,
+                    "isInError": true,
+                    "settings": [
+                        {"name": "Power", "value": "True"},
+                        {"name": "OperationMode", "value": "HotWater"},
+                        {"name": "OperationModeZone1", "value": "HeatFlowTemperature"},
+                        {"name": "RoomTemperatureZone1", "value": "19"},
+                        {"name": "SetTemperatureZone1", "value": "20"},
+                        {"name": "ProhibitHotWater", "value": "False"},
+                        {"name": "TankWaterTemperature", "value": "47.5"},
+                        {"name": "SetTankWaterTemperature", "value": "52"},
+                        {"name": "ForcedHotWaterMode", "value": "True"},
+                        {"name": "IsInError", "value": "True"},
+                        {"name": "ErrorCode", "value": "E4"},
+                        {"name": "OutdoorTemperature", "value": "3"}
+                    ],
+                    "capabilities": {
+                        "hasHotWater": true,
+                        "minSetTankTemperature": 40, "maxSetTankTemperature": 60,
+                        "minSetTemperature": 10, "maxSetTemperature": 30,
+                        "hasHalfDegrees": false,
+                        "hasZone2": false,
+                        "hasMeasuredEnergyConsumption": true,
+                        "hasMeasuredEnergyProduction": true
+                    }
                 }],
                 "airToAirUnits": []
             }],
-            "guestBuildings": [{"id": "x", "name": "Shared", "airToAirUnits": [
-                {"id": "y", "givenDisplayName": "Office", "isConnected": false}
-            ]}]
-        });
-        let out = overview(&context);
+            "guestBuildings": [{"id": "x", "name": "Shared", "airToAirUnits": [{
+                "id": "y", "givenDisplayName": "Office", "isConnected": false,
+                "settings": [{"name": "Power", "value": "False"}, {"name": "SetTemperature", "value": "22"}]
+            }]}]
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn settings_become_typed_values() {
+        let list = json!([
+            {"name": "Power", "value": "True"},
+            {"name": "InStandbyMode", "value": "False"},
+            {"name": "OperationModeZone1", "value": "HeatCurve"},
+            {"name": "RoomTemperatureZone1", "value": "20.5"},
+            {"name": "SetTankWaterTemperature", "value": "50"},
+            {"name": "OutdoorTemperature", "value": "-3"},
+            {"name": "ErrorCode", "value": ""},
+            {"name": "HasZone2", "value": "Full"},
+            {"name": "Odd", "value": "1e3"},
+            {"name": "Already", "value": 7},
+            {"value": "nameless"}
+        ]);
         assert_eq!(
-            out,
-            json!({"buildings": [
-                {"name": "Home", "timezone": "Europe/Paris", "air_to_water": [{
-                    "name": "Heat pump", "connected": true, "in_error": false,
-                    "timezone": "Europe/Paris", "ftc_model": 3,
-                    "settings": {"Power": true},
-                    "capabilities": {"hasHotWater": true, "hasZone2": false}
-                }]},
-                {"name": "Shared", "air_to_air": [{"name": "Office", "connected": false}]}
-            ]})
+            Value::Object(settings(list.as_array().unwrap())),
+            json!({
+                "Power": true,
+                "InStandbyMode": false,
+                "OperationModeZone1": "HeatCurve",
+                "RoomTemperatureZone1": 20.5,
+                "SetTankWaterTemperature": 50.0,
+                "OutdoorTemperature": -3.0,
+                "ErrorCode": null,
+                "HasZone2": "Full",
+                "Odd": "1e3",
+                "Already": 7
+            })
         );
-        let text = out.to_string();
-        for secret in ["11111111", "aaaaaaaa", "99999999", "AABBCC", "jane", "Doe"] {
-            assert!(!text.contains(secret), "{secret}");
-        }
     }
 
     #[test]
-    fn an_empty_account_is_an_empty_list() {
-        assert_eq!(overview(&json!({})), json!({"buildings": []}));
+    fn lists_the_units_of_every_building() {
+        let context = fixtures::context();
+        let units = units(&context);
+        let seen: Vec<(&str, &str, Kind)> = units
+            .iter()
+            .map(|u| (u.building, u.name(), u.kind))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("Home", "Heat pump", Kind::AirToWater),
+                ("Home", "Annexe", Kind::AirToWater),
+                ("Shared", "Office", Kind::AirToAir),
+            ]
+        );
+        assert_eq!(units[0].settings()["Power"], true);
+        assert_eq!(units[0].capability("hasZone2"), Some(&json!(true)));
+        assert_eq!(units[2].capability("hasZone2"), None);
+        assert!(super::units(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn selects_units_by_name() {
+        let context = fixtures::context();
+        let units = units(&context);
+        assert_eq!(select(&units, None).unwrap().len(), 3);
+        assert_eq!(select(&units, Some("  ")).unwrap().len(), 3);
+        assert_eq!(
+            select(&units, Some("heat PUMP")).unwrap()[0].name(),
+            "Heat pump"
+        );
+        let err = select(&units, Some("Garage")).unwrap_err();
+        assert!(
+            err.contains("'Garage'") && err.contains("'Annexe'"),
+            "{err}"
+        );
     }
 }

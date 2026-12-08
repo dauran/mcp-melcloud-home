@@ -4,9 +4,24 @@ A small, local [MCP](https://modelcontextprotocol.io) server for **MELCloud Home
 
 The focus is **air-to-water heat pumps** (Ecodan): state and set points, hot-water tank, energy consumed and produced, water temperatures, and control.
 
-> 🚧 **Work in progress.** This first step signs in the way the app does and lets you explore the API from a terminal (`--login`, `--check`, `--call`). The MCP server and its tools come next, once the endpoints have been checked against a real unit.
+> 🚧 **Work in progress.** The server signs in the way the app does and has one tool, `get_status`. Energy, water temperatures and control come next, each once its endpoint has been checked against a real unit.
 
 > ⚠️ The MELCloud Home API is **undocumented**. What is known about it comes from other open-source clients and is recorded in [`docs/melcloud-home-api.md`](docs/melcloud-home-api.md), where each item is marked as verified by this server or not. It may break when Mitsubishi changes its backend.
+
+## Tools
+
+| Tool | What it returns |
+|---|---|
+| `get_status` | Current state of each unit: running or idle, power, outdoor temperature, per zone the room temperature, target and driving mode, hot-water tank when there is one, faults, allowed set-point ranges |
+
+Outputs are compact JSON without internal ids. Example:
+
+```json
+{"units":[{"name":"Heat pump","building":"Home","type":"air_to_water","connected":true,"in_error":false,
+  "power":true,"standby":false,"activity":"heating","outdoor_c":-2.0,
+  "zones":[{"zone":1,"mode":"room","room_c":20.5,"target_c":21.0},{"zone":2,"mode":"curve","room_c":18.5,"target_c":18.0}],
+  "schedule_enabled":true,"limits":{"zone_target_c":[10.0,30.0],"step_c":0.5},"energy_reports":"estimated"}]}
+```
 
 ## Why it's light
 
@@ -33,7 +48,7 @@ mcp-melcloud-home --login
 # Password:
 # ok: MELCloud Home accepted the sign-in (access token valid for 3600 s)
 # ok: stored in the keychain (service 'mcp-melcloud-home'); the server renews its tokens by itself
-# {"buildings":[{"name":"Home","timezone":"Europe/Paris","air_to_water":[{"name":"Heat pump","connected":true,…}]}]}
+# {"units":[{"name":"Heat pump","building":"Home","type":"air_to_water","connected":true,…}]}
 ```
 
 What happens to the password:
@@ -51,12 +66,30 @@ Not on macOS? Set `MELCLOUD_ACCOUNT` and `MELCLOUD_PASSWORD`: nothing is stored,
 ```sh
 mcp-melcloud-home --check
 # ok: signed in (token renewed with the stored refresh token; access token valid for 3600 s)
-# {"buildings":[{"name":"Home","air_to_water":[{"name":"Heat pump","connected":true,"in_error":false,
-#   "settings":{"Power":true,"OperationMode":"Stop","RoomTemperatureZone1":20.5,"TankWaterTemperature":48.0,…},
-#   "capabilities":{"hasHotWater":true,"hasZone2":false,…}}]}]}
+# {"units":[{"name":"Heat pump","building":"Home","type":"air_to_water","connected":true,…}]}
 ```
 
-The first line says how the token was obtained: with the refresh token, or by a full sign-in and why.
+The first line says how the token was obtained: with the refresh token, or by a full sign-in and why. The second is what `get_status` returns.
+
+## Use it from an MCP client
+
+The server speaks MCP on stdin/stdout when started without options. It needs no environment once `--login` has run on the same Mac.
+
+Claude Code:
+
+```sh
+claude mcp add melcloud-home -- ~/.cargo/bin/mcp-melcloud-home
+```
+
+Claude Desktop (`claude_desktop_config.json`), with the absolute path of the binary:
+
+```json
+{
+  "mcpServers": {
+    "melcloud-home": { "command": "/Users/you/.cargo/bin/mcp-melcloud-home" }
+  }
+}
+```
 
 ## Reverse-engineering helper
 
@@ -65,10 +98,10 @@ The first line says how the token was obtained: with the refresh token, or by a 
 ```sh
 mcp-melcloud-home --call /context
 mcp-melcloud-home --call /report/v1/combined-energy unitId=<unit id> period=Daily \
-  from=2026-12-07T00:00:00.0000000 to=2026-12-07T23:59:59.0000000
+  from=2026-12-06T23:00:00.0000000Z to=2026-12-07T23:00:00.0000000Z
 ```
 
-Its output is the API's own, with your ids, names and e-mail: keep it out of bug reports and commits. `--call` never writes.
+The output is the API's own, with your ids, names and e-mail: keep it out of bug reports and commits. `--call` never writes.
 
 ## Environment
 
@@ -96,8 +129,9 @@ The tests run the whole sign-in, token rotation and recovery logic against an in
 
 ## Roadmap
 
-- [ ] Verify the sign-in and `/context` on a real air-to-water unit, and record it in the API notes.
-- [ ] The MCP server with read tools: status, energy, water temperatures, error log.
+- [x] Verify the sign-in and `/context` on a real air-to-water unit, and record it in the API notes.
+- [x] The MCP server with `get_status`.
+- [ ] More read tools: energy, water temperatures, error log.
 - [ ] Write tools (power, set points, zone mode, hot-water boost) behind `MELCLOUD_ALLOW_WRITE`, with `dry_run` by default and a read-back.
 - [ ] Claude Desktop extension (`.mcpb`), CI and release workflows.
 

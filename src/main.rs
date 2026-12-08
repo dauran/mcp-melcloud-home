@@ -6,14 +6,19 @@ mod config;
 mod context;
 #[cfg(test)]
 mod mock;
+mod server;
 mod session;
+mod status;
 mod util;
 
 use std::io::{self, BufRead, IsTerminal, Write};
 
+use rmcp::{ServiceExt, transport::stdio};
+
 use crate::{
     client::{Client, Renewal},
     config::Config,
+    server::MelcloudServer,
     session::Credentials,
 };
 
@@ -22,11 +27,11 @@ const HELP: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     "\n\n",
     "Local MCP server (stdio) for MELCloud Home (Mitsubishi Electric heat pumps).\n",
-    "The MCP server itself is not written yet: this build signs in and explores the API.\n\n",
+    "Without options, speaks the Model Context Protocol on stdin/stdout.\n\n",
     "Options:\n",
     "  --login                ask for the e-mail and password, sign in, store them (keychain)\n",
     "  --logout               remove the stored account\n",
-    "  --check                sign in or renew the token, print an overview of the units\n",
+    "  --check                sign in or renew the token, print the units' status\n",
     "  --call <path> [k=v]…   raw GET on the API, prints the JSON (reverse-engineering aid)\n",
     "  --version              print version\n\n",
     "Environment (all optional; the account defaults to the macOS keychain):\n",
@@ -59,35 +64,40 @@ fn run() -> CliResult {
             println!("mcp-melcloud-home {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
-        Some("--login" | "--logout" | "--check" | "--call") => {}
+        Some("--login" | "--logout" | "--check" | "--call") | None => {}
         Some(a) => return Err(format!("unknown option {a} (see --help)").into()),
-        None => {
-            return Err(
-                "the MCP server mode is not written yet: use --login, --check or --call \
-                 (see --help)"
-                    .into(),
-            );
+    }
+
+    if !args.is_empty() {
+        // CLI modes: die quietly on a closed pipe (`… | head`) like any Unix tool, instead
+        // of panicking in println! (which aborts with panic = "abort"). Server mode keeps
+        // Rust's default (SIGPIPE ignored, write errors handled).
+        // SAFETY: called before any thread is spawned; only resets a signal disposition.
+        unsafe {
+            libc::signal(libc::SIGPIPE, libc::SIG_DFL);
         }
     }
 
-    // CLI modes: die quietly on a closed pipe (`… | head`) like any Unix tool, instead of
-    // panicking in println! (which aborts with panic = "abort").
-    // SAFETY: called before any thread is spawned; only resets a signal disposition.
-    unsafe {
-        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
-    }
-
-    // Single-threaded runtime: the process mostly waits on MELCloud Home.
+    // Single-threaded runtime: the server mostly waits on stdin and on MELCloud Home.
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     rt.block_on(async {
         let cfg = Config::from_env();
-        match args[0].as_str() {
-            "--login" => login(cfg).await,
-            "--logout" => logout(cfg),
-            "--check" => check(&Client::new(cfg)?).await,
-            _ => call(&Client::new(cfg)?, &args[1..]).await,
+        match args.first().map(String::as_str) {
+            Some("--login") => login(cfg).await,
+            Some("--logout") => logout(cfg),
+            Some("--check") => check(&Client::new(cfg)?).await,
+            Some("--call") => call(&Client::new(cfg)?, &args[1..]).await,
+            _ => {
+                // Nothing is fetched before the first tool call: a missing or refused
+                // account shows up there, as a tool error the model can relay.
+                let service = MelcloudServer::new(Client::new(cfg)?)
+                    .serve(stdio())
+                    .await?;
+                service.waiting().await?;
+                Ok(())
+            }
         }
     })
 }
@@ -129,8 +139,7 @@ async fn login(mut cfg: Config) -> CliResult {
     eprintln!(
         "ok: stored in the keychain (service '{service}'); the server renews its tokens by itself"
     );
-    let context = client.get("/context", &[]).await?;
-    println!("{}", context::overview(&context));
+    println!("{}", server::status(&client, None).await?);
     Ok(())
 }
 
@@ -150,7 +159,7 @@ fn logout(cfg: Config) -> CliResult {
 
 /// `--check`: sanity test from a terminal, before wiring the server into a client.
 async fn check(client: &Client) -> CliResult {
-    let context = client.get("/context", &[]).await?;
+    let status = server::status(client, None).await?;
     if let Some(info) = client.token_info().await {
         let how = match info.renewal {
             Renewal::Refreshed => "token renewed with the stored refresh token".to_owned(),
@@ -161,7 +170,7 @@ async fn check(client: &Client) -> CliResult {
             info.expires_in
         );
     }
-    println!("{}", context::overview(&context));
+    println!("{status}");
     Ok(())
 }
 
