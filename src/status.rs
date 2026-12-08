@@ -125,8 +125,20 @@ fn air_to_water(u: &Unit<'_>) -> Value {
         out.insert("limits".into(), limits.into());
     }
 
-    let both = |a: &str, b: &str| flag(a) == Some(true) && flag(b) == Some(true);
-    let energy = if both(
+    out.insert("energy_reports".into(), energy_reports(u).into());
+
+    Value::Object(out)
+}
+
+/// Whether the unit has energy figures, and of which kind: `measured`, `estimated` (by
+/// the unit itself, indicative) or `none`.
+pub fn energy_reports(u: &Unit<'_>) -> &'static str {
+    let both = |a: &str, b: &str| {
+        [a, b]
+            .iter()
+            .all(|name| u.capability(name).and_then(Value::as_bool) == Some(true))
+    };
+    if both(
         "hasMeasuredEnergyConsumption",
         "hasMeasuredEnergyProduction",
     ) {
@@ -138,10 +150,7 @@ fn air_to_water(u: &Unit<'_>) -> Value {
         "estimated"
     } else {
         "none"
-    };
-    out.insert("energy_reports".into(), energy.into());
-
-    Value::Object(out)
+    }
 }
 
 /// Air-to-air units are not this server's focus: their settings as the API names them.

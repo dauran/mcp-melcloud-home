@@ -14,6 +14,7 @@ use serde::Deserialize;
 
 use crate::client::Client;
 use crate::context;
+use crate::energy::{self, Granularity, Range};
 use crate::reports;
 use crate::status;
 use crate::temperatures::{self, Window};
@@ -25,7 +26,8 @@ const INSTRUCTIONS: &str = "The user's Mitsubishi Electric heat pump(s) as MELCl
 them, mainly air-to-water units (Ecodan): get_status gives the current state of each unit \
 (running or idle, room temperatures and targets per zone, outdoor temperature, hot-water \
 tank when there is one, faults); get_temperatures gives the history of the water temperatures \
-(flow and return, per zone) and of the outdoor temperature over one day. Values come from \
+(flow and return, per zone) and of the outdoor temperature over one day; get_energy gives \
+the electricity consumed and the heat produced, per hour or per day. Values come from \
 Mitsubishi's cloud, which the unit updates about once a minute: they can lag slightly. \
 Temperatures are in °C; dates and times are local to the heat pump. Read-only for now: this \
 server cannot change a set point yet. If a tool reports an authentication error, tell the \
@@ -75,6 +77,23 @@ pub struct TemperaturesParams {
     pub step_minutes: Option<u32>,
 }
 
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct EnergyParams {
+    /// Name of the air-to-water unit. Optional when the account has only one.
+    #[serde(default)]
+    pub unit: Option<String>,
+    /// First local day: "YYYY-MM-DD", "today" or "yesterday". Default: today, or `to`.
+    #[serde(default)]
+    pub from: Option<String>,
+    /// Last local day, inclusive, same formats. Default: `from`.
+    #[serde(default)]
+    pub to: Option<String>,
+    /// hour or day. Default: hour for a single day, day for several. At most 7 days per
+    /// call by hour, 31 by day.
+    #[serde(default)]
+    pub granularity: Option<Granularity>,
+}
+
 #[tool_router(router = tools, vis = "pub")]
 impl MelcloudServer {
     /// Current state of the heat pump(s). For an air-to-water unit: `power`, `standby`,
@@ -114,6 +133,24 @@ impl MelcloudServer {
     ))]
     async fn get_temperatures(&self, Parameters(p): Parameters<TemperaturesParams>) -> ToolResult {
         temperatures(&self.client, &p).await
+    }
+
+    /// Electricity consumed and heat produced by an air-to-water unit, in kWh, per hour
+    /// or per day. By hour, rows are [start, consumed_kwh, produced_kwh] and only the
+    /// hours with a figure are listed; by day, [date, consumed_kwh, produced_kwh, cop,
+    /// outdoor_avg_c]. `cop` is produced / consumed (heat delivered per kWh of
+    /// electricity). `figures` tells whether the unit measures its energy or estimates
+    /// it: estimated figures are indicative, not a meter. `total` sums the rows; days
+    /// without any figure are listed in `no_data`. The current hour moves until it is
+    /// over. History starts when the unit was added to MELCloud Home and goes back about
+    /// three months.
+    #[tool(annotations(
+        title = "Heat pump energy (kWh)",
+        read_only_hint = true,
+        open_world_hint = true
+    ))]
+    async fn get_energy(&self, Parameters(p): Parameters<EnergyParams>) -> ToolResult {
+        energy(&self.client, &p).await
     }
 }
 
@@ -162,4 +199,37 @@ pub async fn temperatures(client: &Client, p: &TemperaturesParams) -> ToolResult
         .map_err(|e| e.to_string())?;
     let chart = reports::chart(&payload).ok_or("unexpected answer from the temperature report")?;
     Ok(temperatures::shape(chart, unit, &window).to_string())
+}
+
+/// `get_energy`.
+pub async fn energy(client: &Client, p: &EnergyParams) -> ToolResult {
+    let (today, _) = local_now();
+    let range = Range::resolve(p.from.as_deref(), p.to.as_deref(), p.granularity, today)?;
+    let context = client
+        .get("/context", &[])
+        .await
+        .map_err(|e| e.to_string())?;
+    let units = context::units(&context);
+    let unit = context::pick_air_to_water(&units, p.unit.as_deref())?;
+    let figures = status::energy_reports(unit);
+    if figures == "none" {
+        return Err(format!(
+            "'{}' reports no energy figures (neither measured nor estimated)",
+            unit.name()
+        ));
+    }
+    let id = unit.id().ok_or("this unit has no id in /context")?;
+    let mut days = Vec::new();
+    for date in range.days() {
+        let query = energy::query(id, date);
+        let query: Vec<(&str, &str)> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let payload = client
+            .get("/report/v1/combined-energy", &query)
+            .await
+            .map_err(|e| format!("{date}: {e}"))?;
+        let chart = reports::chart(&payload)
+            .ok_or_else(|| format!("{date}: unexpected answer from the energy report"))?;
+        days.push(energy::day(chart, date));
+    }
+    Ok(energy::shape(unit, figures, &range, &days).to_string())
 }

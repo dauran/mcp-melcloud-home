@@ -4,6 +4,7 @@ mod auth;
 mod client;
 mod config;
 mod context;
+mod energy;
 #[cfg(test)]
 mod mock;
 mod reports;
