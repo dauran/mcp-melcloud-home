@@ -4,7 +4,7 @@ There is no public documentation. These notes describe the HTTP API behind the *
 
 ✅ = called and checked against a real account by this server, with the date. 🔍 = read in another project's code or notes, not exercised by this server yet.
 
-**Status on 2026-12-08:** the sign-in, the token refresh and `GET /context` are ✅, checked with `mcp-melcloud-home --login` and `--check` on an account with one air-to-water unit (two zones, no hot-water tank, `ftcModel: "ftC7"`). Everything else is 🔍: put together from three independent open-source clients that agree on the hosts, the OAuth client and the endpoints (see [Sources](#sources)). Each section turns ✅ as it is verified.
+**Status on 2026-12-08:** the sign-in, the token refresh, `GET /context` and the answers of `internaltemperatures`, `combined-energy` (for an empty day) and the error log are ✅, checked with `mcp-melcloud-home --login`, `--check` and `--call` on an account with one air-to-water unit (two zones, no hot-water tank, `ftcModel: "ftC7"`). Everything else is 🔍: put together from three independent open-source clients that agree on the hosts, the OAuth client and the endpoints (see [Sources](#sources)). Each section turns ✅ as it is verified.
 
 All values in the examples are made up; the shapes are the ones reported.
 
@@ -237,11 +237,16 @@ An object. ✅ 2026-12-08, all the keys of the unit checked:
 - Energy reports only exist when the consumption and production flags say so; some controllers have none 🔍.
 - Other clients found the temperature ranges unreliable (`minSetTankTemperature: 0`) and clamp to 10–30 °C for a zone and 40–60 °C for the tank 🔍. On the unit checked they are plausible.
 
-## Reports 🔍
+## Reports
 
-Chart data, as the apps' graphs use it. Common parameters: `unitId`, `period` (`Hourly`, `Daily`…), `from`, `to`. Timestamps are .NET-style with seven fractional digits: `2026-12-07T00:00:00.0000000`. Without a zone marker they are read as the **unit's local time**; with a trailing `Z` the server converts from UTC. Answers are a one-element list of chart definitions whose `datasets` hold `{x, y}` points, `x` being a local timestamp without zone.
+Chart data, as the apps' graphs use it. Common parameters: `unitId`, `period` (`Hourly`, `Daily`…), `from`, `to`. Timestamps are .NET-style with seven fractional digits: `2026-12-07T00:00:00.0000000`.
 
-### `GET /report/v1/combined-energy`
+- With a trailing `Z` the server converts from UTC ✅ 2026-12-08: a request from `2026-12-06T23:00:00.0000000Z` to `2026-12-07T23:00:00.0000000Z` for a unit in Europe/Paris came back as `"from": "2026-12-07T00:00:00", "to": "2026-12-07T23:59:59"`.
+- Without a zone marker they are read as the **unit's local time** 🔍. That is the form the vendor's apps send, and the one this server's tools use: a local day needs no time-zone arithmetic.
+- Answers are a one-element list holding a chart definition ✅. Its `datasets` have an `id`, a `label` (a translation key, not text), `data` as `{x, y}` points where `x` is a unit-local timestamp without zone, and Chart.js styling (`backgroundColor`, `borderColor`, `yAxisId`, `pointRadius`, `lineTension`, `borderWidth`, `stepped`, `spanGaps`, `isNonInteractive`, `hidden`) that this server ignores.
+- Keys were camelCase on 2026-12-08 ✅. Another client saw `trendsummary` switch to PascalCase (`Datasets`, `Data`, `X`, `Y`) on 2026-11-30 🔍: this server reads every key of a report case-insensitively.
+
+### `GET /report/v1/combined-energy` ✅ (shape; no figures seen yet)
 
 Energy of an air-to-water unit: what both vendor apps use for their energy screens.
 
@@ -252,45 +257,85 @@ GET /report/v1/combined-energy?unitId=<id>&period=Daily&from=2026-12-07T00:00:00
 ```json
 [
   {
-    "reportPeriod": 1,
+    "reportPeriod": "daily",
     "datasets": [
-      { "id": "interval_energy_consumed", "data": [{ "x": "2026-12-07T06:00:00", "y": 0.42 }] },
-      { "id": "interval_energy_produced", "data": [{ "x": "2026-12-07T06:00:00", "y": 1.6 }] },
-      { "id": "outside_temperature", "data": [{ "x": "2026-12-07T06:00:00", "y": 3.5 }] }
+      { "id": "interval_energy_consumed", "label": "REPORT.COMBINED_ENERGY_REPORT.LABEL.CONSUMED_ENERGY", "data": [{ "x": "2026-12-07T06:00:00", "y": 0.42 }] },
+      { "id": "interval_energy_produced", "label": "REPORT.COMBINED_ENERGY_REPORT.LABEL.PRODUCED_ENERGY", "data": [{ "x": "2026-12-07T06:00:00", "y": 1.6 }] },
+      { "id": "outside_temperature", "label": "REPORT.TREND_SUMMARY_REPORT.DATASET.LABELS.OUTDOOR_TEMPERATURE", "data": [{ "x": "2026-12-07T00:00:00", "y": 3 }, { "x": "2026-12-08T00:00:00", "y": 3 }] }
     ],
     "totalConsumedEnergyForPeriod": 6.1,
     "totalProducedEnergyForPeriod": 21.4,
     "scop": 3.5,
+    "averageOutdoorTemperature": 3,
     "from": "2026-12-07T00:00:00",
-    "to": "2026-12-07T23:59:59"
+    "to": "2026-12-07T23:59:59",
+    "timeUnit": "hour",
+    "stepSize": 6
   }
 ]
 ```
 
-The vendor apps send local wall-clock bounds like these; the exact `to` they use is still to be captured. Reported behaviour (one unit, September 2026):
+✅ 2026-12-08, for a day **before the unit was registered** in MELCloud Home: the three datasets are there, both energy series are empty (`"data": []`), the totals are `0`, `scop` is `null`, and `outside_temperature` only has a point at the day's midnight and one at the next day's. So the envelope above is verified; the energy points in the example are 🔍, as other clients describe them:
 
 - One point per local hour, in kWh. Hours without activity are left out. The hour in progress is there and moves every minute.
-- **Ask for one local day at a time.** A longer window gains a fake point at local midnight repeating the previous value.
-- About 91 days of history.
+- **Ask for one local day at a time.** A longer window gains a fake point at local midnight repeating the previous value. The next-midnight point of `outside_temperature` above is of that kind ✅: this server drops every point outside the requested day.
+- About 91 days of history, and nothing from before the unit joined MELCloud Home ✅.
 - Air-to-air units get a `500` here (their energy is on the telemetry endpoint).
-- On most controllers the figures are **estimated** by the unit, not metered.
+- With `hasEstimatedEnergy…` capabilities only, the figures are **estimated** by the unit, not metered.
 
-### `GET /report/v1/internaltemperatures`
+### `GET /report/v1/internaltemperatures` ✅
 
-Every water temperature of an air-to-water unit in one request.
+Every water temperature of an air-to-water unit in one request, with the outdoor temperature and what the unit was doing.
 
 ```
-GET /report/v1/internaltemperatures?unitId=<id>&period=Hourly&from=2026-12-07T00:00:00.0000000&to=2026-12-07T08:00:00.0000000
+GET /report/v1/internaltemperatures?unitId=<id>&period=Hourly&from=2026-12-08T08:00:00.0000000Z&to=2026-12-08T16:00:00.0000000Z
 ```
 
-Datasets (`id`): `flow_temperature`, `return_temperature`, `flow_temperature_zone1`, `return_temperature_zone1`, `flow_temperature_boiler`, `return_temperature_boiler`, `tank_water_temperature`, `set_tank_water_temperature`. Dataset `label`s are translation keys, not text.
+```json
+[
+  {
+    "reportPeriod": "hourly",
+    "datasets": [
+      { "id": "flow_temperature", "label": "REPORT.INTEMP_REPORT.DATASET.LABELS.FLOW_TEMPERATURE", "data": [
+        { "x": "2026-12-08T09:58:51", "y": 41.5 },
+        { "x": "2026-12-08T10:00:00", "y": 41.5 },
+        { "x": "2026-12-08T10:00:52", "y": 42 }
+      ] }
+    ],
+    "annotations": [
+      { "type": "box", "xMin": "2026-12-08T06:12:40", "xMax": "2026-12-08T17:00:00", "backgroundColor": "rgba(241,153,93, 0.5)", "borderWidth": 0, "overlayLabel": "REPORT.COMFORT_GRAPH.OVERLAY_KEY.HEATING" }
+    ],
+    "annotationLegends": [
+      { "label": "REPORT.COMFORT_GRAPH.OVERLAY_KEY.HEATING", "backgroundColor": "rgba(241,153,93, 0.5)", "hasData": true }
+    ],
+    "previousTriggers": [
+      { "trigger": "2026-12-07T23:58:51", "value": 38.5, "measure": "flow_temperature" },
+      { "trigger": "9999-12-31T23:59:59", "value": null, "measure": "flow_temperature_boiler" }
+    ],
+    "timeUnit": "minute",
+    "stepSize": 15,
+    "from": "2026-12-08T00:00:00",
+    "to": "2026-12-08T17:00:00"
+  }
+]
+```
 
-- `period=Hourly` gives real reading times (`06:00:16`); `period=Daily` gives 30-minute bucket labels.
-- The server floors `from` to the unit's local midnight. A window inside one local day works; two days work at some times of day and answer `500` at others; three days always answer `500`.
+✅ 2026-12-08, one unit with two zones, no tank, no boiler:
 
-### `GET /report/v1/trendsummary`, `GET /report/v1/comfort-graph`
+- **Datasets**: `flow_temperature`, `return_temperature`, `flow_temperature_zone1`, `return_temperature_zone1`, `flow_temperature_zone2`, `return_temperature_zone2`, `flow_temperature_boiler`, `return_temperature_boiler`, `tank_water_temperature`, `set_tank_water_temperature`, `outside_temperature`.
+- **Readings are logged on change**, at most about one a minute, in steps of 0.5 °C (whole degrees for `outside_temperature`): a series is a step function, each value holding until the next point.
+- **Synthetic points**: one on every full hour (`10:00:00`) repeating the previous value, and a last one at the response's `to`. They do not change the step function.
+- **Hardware the unit lacks** still has a series: empty for `flow_temperature_boiler`, a flat `25` for `return_temperature_boiler` and `tank_water_temperature`, the configured target for `set_tank_water_temperature`. Only `capabilities` (`hasHotWater`, `hasBoiler`, `hasZone2`) tell real series from placeholders.
+- **`from` is floored to the unit's local midnight**: asked for 09:00 local, the answer starts at `00:00:00`. `to` is honoured.
+- **`annotations`** are the coloured bands of the app's chart: one `box` per period of activity, from `xMin` to `xMax`, whose `overlayLabel` ends in `HEATING`, `HOT_WATER`, `COOLING`, `FREEZE_STAT` or `LEGIONELLA` (the five entries of `annotationLegends`; only `HEATING` seen with data).
+- **`previousTriggers`** gives, per measure, the last reading at or before the first point (`trigger`, `value`); a measure that never had one has `9999-12-31T23:59:59` and `null`.
+- `outside_temperature` jumps by a few degrees for a minute or two while the flow temperature dips, about once an hour around freezing. This looks like defrost cycles warming the sensor of the outdoor unit; not confirmed.
 
-Same parameters. `trendsummary` carries, among others, the outdoor temperature (a dataset whose label contains `OUTDOOR_TEMPERATURE`). Not explored further.
+🔍 from other clients: `period=Daily` gives 30-minute bucket labels instead of reading times; two local days are served at some times of day and refused (`500`) at others, three days always refused; the endpoint can answer `500` to a window it serves moments later.
+
+### `GET /report/v1/trendsummary`, `GET /report/v1/comfort-graph` 🔍
+
+Same parameters. `trendsummary` carries, among others, the outdoor temperature (a dataset whose label contains `OUTDOOR_TEMPERATURE`). Not explored: `internaltemperatures` already has it.
 
 ## Telemetry 🔍
 
@@ -323,11 +368,13 @@ GET /telemetry/telemetry/energy/<unitId>?from=2026-12-07 00:00&to=2026-12-07 23:
 
 Same shape. Measures: `interval_energy_consumed`, `interval_energy_produced`, `cumulative_energy_consumed_since_last_upload`. For air-to-water units it often withholds the hour in progress, which is why the apps moved to `combined-energy`.
 
-## Error log 🔍
+## Error log
 
 ```
 GET /monitor/atwunit/<unitId>/errorlog
 ```
+
+✅ 2026-12-08: answers `[]` for a unit that never had a fault. The shape of an entry is 🔍, from other clients:
 
 ```json
 [
@@ -382,9 +429,10 @@ To settle on a real account, then move to the sections above with a ✅ and a da
 
 1. How long a refresh token lives unused.
 2. Does signing in or out on the phone invalidate this server's refresh token?
-3. Does `combined-energy` answer for a unit with estimated energy only, and with which bounds?
-4. The casing of `operationModeZone*` in a `PUT` (see [Writes](#writes)).
-5. The shapes of `schedule`, `holidayMode` and `frostProtection` in `/context`.
+3. What `combined-energy` holds for a day with activity (the only day asked for so far predates the unit's registration).
+4. Do the report endpoints take bounds without a zone marker, as the apps send them?
+5. The casing of `operationModeZone*` in a `PUT` (see [Writes](#writes)).
+6. The shapes of `schedule`, `holidayMode` and `frostProtection` in `/context`, and of an error-log entry.
 
 Settled on 2026-12-08: the sign-in works as described with this server's own User-Agent; `expires_in` is 3600; the unit's `settings` and `capabilities` are listed above.
 
