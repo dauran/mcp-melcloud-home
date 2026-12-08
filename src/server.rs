@@ -51,6 +51,7 @@ impl MelcloudServer {
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct StatusParams {
     /// Name of one unit, as the user named it in the app (case-insensitive). Default: every
     /// unit of the account.
@@ -59,6 +60,7 @@ pub struct StatusParams {
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct TemperaturesParams {
     /// Name of the air-to-water unit. Optional when the account has only one.
     #[serde(default)]
@@ -80,6 +82,7 @@ pub struct TemperaturesParams {
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ErrorLogParams {
     /// Name of the air-to-water unit. Optional when the account has only one.
     #[serde(default)]
@@ -87,6 +90,7 @@ pub struct ErrorLogParams {
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct EnergyParams {
     /// Name of the air-to-water unit. Optional when the account has only one.
     #[serde(default)]
@@ -185,6 +189,29 @@ impl ServerHandler for MelcloudServer {
                 env!("CARGO_PKG_VERSION"),
             ))
             .with_instructions(INSTRUCTIONS)
+    }
+}
+
+/// `--tool`: run a tool by name with its arguments as a JSON object, as an MCP client
+/// would.
+pub async fn run(client: &Client, name: &str, arguments: &str) -> ToolResult {
+    fn parse<T: serde::de::DeserializeOwned>(arguments: &str) -> Result<T, String> {
+        serde_json::from_str(arguments).map_err(|e| format!("arguments: {e}"))
+    }
+    match name {
+        "get_status" => {
+            let p: StatusParams = parse(arguments)?;
+            status(client, p.unit.as_deref()).await
+        }
+        "get_temperatures" => temperatures(client, &parse(arguments)?).await,
+        "get_energy" => energy(client, &parse(arguments)?).await,
+        "get_error_log" => {
+            let p: ErrorLogParams = parse(arguments)?;
+            error_log(client, p.unit.as_deref()).await
+        }
+        other => Err(format!(
+            "unknown tool '{other}' (get_status, get_temperatures, get_energy, get_error_log)"
+        )),
     }
 }
 
@@ -313,6 +340,27 @@ fn shape_error_log(unit: &str, log: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_arguments_are_checked() {
+        let p: TemperaturesParams =
+            serde_json::from_str(r#"{"date": "yesterday", "step_minutes": 5}"#).unwrap();
+        assert_eq!(
+            (p.date.as_deref(), p.step_minutes, p.unit),
+            (Some("yesterday"), Some(5), None)
+        );
+        let p: EnergyParams = serde_json::from_str(r#"{"granularity": "day"}"#).unwrap();
+        assert_eq!(p.granularity, Some(Granularity::Day));
+        assert!(
+            serde_json::from_str::<StatusParams>("{}")
+                .unwrap()
+                .unit
+                .is_none()
+        );
+        // A misspelt argument is an error, not a silent default.
+        assert!(serde_json::from_str::<TemperaturesParams>(r#"{"step": 5}"#).is_err());
+        assert!(serde_json::from_str::<EnergyParams>(r#"{"granularity": "week"}"#).is_err());
+    }
 
     #[test]
     fn an_empty_error_log_is_an_empty_list() {

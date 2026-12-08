@@ -74,6 +74,18 @@ mcp-melcloud-home --check
 
 The first line says how the token was obtained: with the refresh token, or by a full sign-in and why. The second is what `get_status` returns.
 
+### Try a tool
+
+`--tool` runs a tool from the terminal and prints what an MCP client would get, with the arguments as a JSON object:
+
+```sh
+mcp-melcloud-home --tool get_status
+mcp-melcloud-home --tool get_temperatures '{"date": "yesterday", "step_minutes": 60}'
+mcp-melcloud-home --tool get_temperatures '{"from_time": "09:00", "to_time": "11:00", "step_minutes": 2}'
+mcp-melcloud-home --tool get_energy '{"from": "2026-12-01", "to": "today"}'
+mcp-melcloud-home --tool get_error_log
+```
+
 ## Use it from an MCP client
 
 The server speaks MCP on stdin/stdout when started without options. It needs no environment once `--login` has run on the same Mac.

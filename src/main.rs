@@ -35,6 +35,8 @@ const HELP: &str = concat!(
     "  --login                ask for the e-mail and password, sign in, store them (keychain)\n",
     "  --logout               remove the stored account\n",
     "  --check                sign in or renew the token, print the units' status\n",
+    "  --tool <name> [json]   run a tool as an MCP client would, e.g.\n",
+    "                         --tool get_temperatures '{\"date\":\"yesterday\"}'\n",
     "  --call <path> [k=v]…   raw GET on the API, prints the JSON (reverse-engineering aid);\n",
     "                         {unit} or {unit:Name} stands for a unit's id\n",
     "  --version              print version\n\n",
@@ -68,7 +70,7 @@ fn run() -> CliResult {
             println!("mcp-melcloud-home {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
-        Some("--login" | "--logout" | "--check" | "--call") | None => {}
+        Some("--login" | "--logout" | "--check" | "--tool" | "--call") | None => {}
         Some(a) => return Err(format!("unknown option {a} (see --help)").into()),
     }
 
@@ -92,6 +94,7 @@ fn run() -> CliResult {
             Some("--login") => login(cfg).await,
             Some("--logout") => logout(cfg),
             Some("--check") => check(&Client::new(cfg)?).await,
+            Some("--tool") => tool(&Client::new(cfg)?, &args[1..]).await,
             Some("--call") => call(&Client::new(cfg)?, &args[1..]).await,
             _ => {
                 // Nothing is fetched before the first tool call: a missing or refused
@@ -175,6 +178,16 @@ async fn check(client: &Client) -> CliResult {
         );
     }
     println!("{status}");
+    Ok(())
+}
+
+/// `--tool <name> [json]`: what a tool returns, without an MCP client in between.
+async fn tool(client: &Client, args: &[String]) -> CliResult {
+    let name = args
+        .first()
+        .ok_or("usage: --tool <name> ['{\"argument\": \"value\"}']")?;
+    let arguments = args.get(1).map_or("{}", String::as_str);
+    println!("{}", server::run(client, name, arguments).await?);
     Ok(())
 }
 
