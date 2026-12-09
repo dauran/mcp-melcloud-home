@@ -160,6 +160,23 @@ mcp-melcloud-home --call /report/v1/combined-energy 'unitId={unit:Heat pump}' pe
 
 The output is the API's own, with your ids, names and e-mail: keep it out of bug reports and commits. `--call` never writes.
 
+## Use it as a library
+
+The crate is also a library (`mcp_melcloud_home`): the same client and tools, without the stdio transport. A host such as an app brings its own secret store (the `SecretStore` trait: read, write and delete a named value) in place of the macOS login keychain, and runs the tools by name:
+
+```rust
+use mcp_melcloud_home::{client::Client, config::Config, server};
+use mcp_melcloud_home::session::{Credentials, Store};
+
+let client = Client::with_store(Config::default(), Store::host(my_keychain))?;
+// Once, from the host's sign-in form: checks the account and stores it.
+client.sign_in(&Credentials { email, password }).await?;
+// Then, in any later process:
+let json = server::run(&client, "get_status", "{}").await?;
+```
+
+The store receives the same two items as the keychain (the credentials and the refresh token), in the same form. The refresh token is single-use: the store must return exactly what was last written, and that item must not be synchronised to another device (each device signs in for itself). Nothing is read from the environment and `/usr/bin/security` is never run on that path. The control tools answer only with `allow_write: true` in the `Config`, and keep their `dry_run` default.
+
 ## Environment
 
 All optional.

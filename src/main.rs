@@ -1,28 +1,15 @@
 //! mcp-melcloud-home: a small local MCP server (stdio) for MELCloud Home.
 
-mod auth;
-mod client;
-mod config;
-mod context;
-mod control;
-mod energy;
-#[cfg(test)]
-mod mock;
-mod reports;
-mod server;
-mod session;
-mod status;
-mod temperatures;
-mod util;
-
 use std::io::{self, BufRead, IsTerminal, Write};
 
 use rmcp::{ServiceExt, transport::stdio};
 
-use crate::{
+use mcp_melcloud_home::{
     client::{Client, Renewal},
     config::Config,
+    context, server,
     server::MelcloudServer,
+    session,
     session::Credentials,
 };
 
@@ -205,7 +192,7 @@ async fn call(client: &Client, args: &[String]) -> CliResult {
         let context = client.get("/context", &[]).await?;
         let units = context::units(&context);
         for arg in &mut args {
-            *arg = fill_unit(arg, &units)?;
+            *arg = context::fill_unit(arg, &units)?;
         }
     }
     let path = args.first().ok_or(usage)?;
@@ -219,32 +206,6 @@ async fn call(client: &Client, args: &[String]) -> CliResult {
     let v = client.get(path, &query).await?;
     println!("{}", serde_json::to_string_pretty(&v)?);
     Ok(())
-}
-
-/// Replace every `{unit}` / `{unit:Name}` of `text` with the unit's id.
-fn fill_unit(text: &str, units: &[context::Unit<'_>]) -> Result<String, String> {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = rest.find("{unit") {
-        let end = start
-            + rest[start..]
-                .find('}')
-                .ok_or_else(|| format!("'{text}': unclosed {{unit…}}"))?;
-        let name = match &rest[start + "{unit".len()..end] {
-            "" => None,
-            named => Some(
-                named
-                    .strip_prefix(':')
-                    .ok_or_else(|| format!("'{text}': expected {{unit}} or {{unit:Name}}"))?,
-            ),
-        };
-        let unit = context::pick(units, name)?;
-        out.push_str(&rest[..start]);
-        out.push_str(unit.id().ok_or("this unit has no id in /context")?);
-        rest = &rest[end + 1..];
-    }
-    out.push_str(rest);
-    Ok(out)
 }
 
 /// Ask one line on the terminal (prompt on stderr, echo off for a secret). When stdin is
@@ -289,43 +250,5 @@ fn echo_restore(saved: &libc::termios) {
     // SAFETY: restores settings previously read by `tcgetattr` on the same descriptor.
     unsafe {
         libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, saved);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fills_unit_placeholders() {
-        let context = context::fixtures::context();
-        let units = context::units(&context);
-        let annexe = "77777777-8888-7777-6666-555555555555";
-        assert_eq!(
-            fill_unit("/monitor/atwunit/{unit:Annexe}/errorlog", &units).unwrap(),
-            format!("/monitor/atwunit/{annexe}/errorlog")
-        );
-        assert_eq!(
-            fill_unit("unitId={unit:annexe}", &units).unwrap(),
-            format!("unitId={annexe}")
-        );
-        assert_eq!(fill_unit("period=Daily", &units).unwrap(), "period=Daily");
-        // Several units: `{unit}` alone is ambiguous.
-        assert!(
-            fill_unit("unitId={unit}", &units)
-                .unwrap_err()
-                .contains("several")
-        );
-        assert_eq!(
-            fill_unit("unitId={unit}", &units[..1]).unwrap(),
-            "unitId=99999999-8888-7777-6666-555555555555"
-        );
-        assert!(
-            fill_unit("{unit:Garage}", &units)
-                .unwrap_err()
-                .contains("'Garage'")
-        );
-        assert!(fill_unit("{unitX}", &units).is_err());
-        assert!(fill_unit("{unit", &units).is_err());
     }
 }
