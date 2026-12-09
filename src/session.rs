@@ -14,6 +14,9 @@
 //!
 //! With `MELCLOUD_ACCOUNT` + `MELCLOUD_PASSWORD` set, nothing is stored: the credentials
 //! come from the environment and the refresh token stays in memory.
+//!
+//! A host that embeds the library (an app) has no `/usr/bin/security`: it gives its own
+//! [`SecretStore`], and the same two items are kept there in the same form.
 
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -80,6 +83,25 @@ fn decode_refresh(text: &str) -> Option<String> {
         .filter(|t| !t.is_empty())
 }
 
+/// A secret store brought by the host that embeds the library, e.g. an app's own keychain
+/// items. It keeps two small named values (`login` and `refresh-token`) between two runs.
+///
+/// The values are opaque ASCII (`[A-Za-z0-9._-]`). Both are secrets: the first holds the
+/// e-mail and the password, the second the refresh token. Keep them where a password would
+/// be kept, and out of logs and error messages.
+///
+/// The refresh token is single-use and read again before every refresh: `read` must return
+/// what the last `write` stored, with no cache in between, and the `refresh-token` item
+/// must not be copied to another device (each device signs in for itself).
+pub trait SecretStore: Send + Sync {
+    /// The value of `item`, `Ok(None)` when there is none.
+    fn read(&self, item: &str) -> Result<Option<String>, String>;
+    /// Create or replace `item`.
+    fn write(&self, item: &str, value: &str) -> Result<(), String>;
+    /// Remove `item`. Returns whether there was one.
+    fn delete(&self, item: &str) -> Result<bool, String>;
+}
+
 /// What a `Store::Memory` holds. Shared (`Arc`) so that tests can stand for two processes
 /// reading and writing the same keychain.
 #[derive(Default)]
@@ -94,6 +116,8 @@ pub enum Store {
     Keychain { service: String },
     /// Credentials from the environment, refresh token for the life of the process.
     Memory(Arc<Mutex<Mem>>),
+    /// The embedding host's own secret store: survives restarts.
+    Host(Arc<dyn SecretStore>),
 }
 
 impl Store {
@@ -130,9 +154,14 @@ impl Store {
         })))
     }
 
+    /// A store kept by the host that embeds the library.
+    pub fn host(store: Arc<dyn SecretStore>) -> Self {
+        Store::Host(store)
+    }
+
     /// Whether what is saved here outlives the process.
     pub fn persistent(&self) -> bool {
-        matches!(self, Store::Keychain { .. })
+        matches!(self, Store::Keychain { .. } | Store::Host(_))
     }
 
     pub fn credentials(&self) -> Result<Credentials, String> {
@@ -154,6 +183,14 @@ impl Store {
                 .credentials
                 .clone()
                 .ok_or_else(|| "no credentials".to_owned()),
+            Store::Host(host) => {
+                let raw = host
+                    .read(ACCOUNT_LOGIN)?
+                    .ok_or("no MELCloud Home account is stored: sign in first")?;
+                Credentials::decode(&raw).ok_or_else(|| {
+                    "the stored MELCloud Home account is not readable: sign in again".to_owned()
+                })
+            }
         }
     }
 
@@ -172,6 +209,14 @@ impl Store {
                 lock(mem).credentials = Some(credentials.clone());
                 Ok(())
             }
+            Store::Host(host) => {
+                host.write(ACCOUNT_LOGIN, &credentials.encode())?;
+                if self.credentials().as_ref() == Ok(credentials) {
+                    Ok(())
+                } else {
+                    Err("the store does not hold the credentials that were just written".into())
+                }
+            }
         }
     }
 
@@ -183,6 +228,9 @@ impl Store {
                 Ok(keychain_read(service, ACCOUNT_REFRESH)?.and_then(|raw| decode_refresh(&raw)))
             }
             Store::Memory(mem) => Ok(lock(mem).refresh.clone()),
+            Store::Host(host) => Ok(host
+                .read(ACCOUNT_REFRESH)?
+                .and_then(|raw| decode_refresh(&raw))),
         }
     }
 
@@ -195,6 +243,7 @@ impl Store {
                 lock(mem).refresh = Some(token.to_owned());
                 Ok(())
             }
+            Store::Host(host) => host.write(ACCOUNT_REFRESH, &encode_refresh(token, now_unix())),
         }
     }
 
@@ -211,6 +260,11 @@ impl Store {
                 let had = mem.credentials.is_some() || mem.refresh.is_some();
                 *mem = Mem::default();
                 Ok(had)
+            }
+            Store::Host(host) => {
+                let a = host.delete(ACCOUNT_LOGIN)?;
+                let b = host.delete(ACCOUNT_REFRESH)?;
+                Ok(a || b)
             }
         }
     }
@@ -386,6 +440,55 @@ mod tests {
     fn debug_is_silent() {
         let dbg = format!("{:?}", creds("jane@example.com", "hunter2"));
         assert!(!dbg.contains("jane") && !dbg.contains("hunter2"));
+    }
+
+    /// A host store as an app would give: named values in a map.
+    #[derive(Default)]
+    struct MapStore(Mutex<std::collections::BTreeMap<String, String>>);
+
+    impl SecretStore for MapStore {
+        fn read(&self, item: &str) -> Result<Option<String>, String> {
+            Ok(self.0.lock().unwrap().get(item).cloned())
+        }
+        fn write(&self, item: &str, value: &str) -> Result<(), String> {
+            self.0
+                .lock()
+                .unwrap()
+                .insert(item.to_owned(), value.to_owned());
+            Ok(())
+        }
+        fn delete(&self, item: &str) -> Result<bool, String> {
+            Ok(self.0.lock().unwrap().remove(item).is_some())
+        }
+    }
+
+    #[test]
+    fn host_store_keeps_both_items_in_the_keychain_form() {
+        let map = Arc::new(MapStore::default());
+        let store = Store::host(map.clone());
+        assert!(store.persistent());
+        assert!(store.credentials().unwrap_err().contains("sign in first"));
+        assert_eq!(store.refresh_token(), Ok(None));
+
+        let creds = Credentials {
+            email: "you@example.com".into(),
+            password: "p w\"'$`;é".into(),
+        };
+        store.save_credentials(&creds).unwrap();
+        store.save_refresh_token("first").unwrap();
+        // Another process with the same host store finds both, and sees a rotation at once.
+        let other = Store::host(map.clone());
+        assert_eq!(other.credentials(), Ok(creds));
+        assert_eq!(other.refresh_token().unwrap().as_deref(), Some("first"));
+        other.save_refresh_token("second").unwrap();
+        assert_eq!(store.refresh_token().unwrap().as_deref(), Some("second"));
+        // What the host is given is plain ASCII, whatever the password holds.
+        for value in map.0.lock().unwrap().values() {
+            assert!(safe(value), "{value}");
+        }
+
+        assert_eq!(store.clear(), Ok(true));
+        assert_eq!(store.clear(), Ok(false));
     }
 
     #[test]

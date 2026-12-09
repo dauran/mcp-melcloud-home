@@ -14,4 +14,5 @@ Local stdio MCP server (Rust, rmcp) for the undocumented MELCloud Home API (Mits
 - Never log or return the password, the tokens, the authorization code or the e-mail; reqwest errors go through `without_url()`.
 - Dates and times are the unit's local ones, sent to the report endpoints without a zone marker. "Today" and "now" come from the machine's clock and zone (no tz database), assumed to be the unit's.
 - A new tool goes in `server.rs` (router and `run`), in `mcpb/manifest.json` and in the README table.
+- The crate is a library (`lib.rs`) and a binary: `main.rs` only holds the CLI and the stdio transport. The library never reads the environment on its own (`Config::from_env` is the binary's) and takes a host's `session::SecretStore` in place of the keychain.
 - Before committing: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`.

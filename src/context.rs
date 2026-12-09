@@ -198,6 +198,32 @@ fn typed(value: &Value) -> Value {
     }
 }
 
+/// Replace every `{unit}` / `{unit:Name}` of `text` with the unit's id.
+pub fn fill_unit(text: &str, units: &[Unit<'_>]) -> Result<String, String> {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("{unit") {
+        let end = start
+            + rest[start..]
+                .find('}')
+                .ok_or_else(|| format!("'{text}': unclosed {{unit…}}"))?;
+        let name = match &rest[start + "{unit".len()..end] {
+            "" => None,
+            named => Some(
+                named
+                    .strip_prefix(':')
+                    .ok_or_else(|| format!("'{text}': expected {{unit}} or {{unit:Name}}"))?,
+            ),
+        };
+        let unit = pick(units, name)?;
+        out.push_str(&rest[..start]);
+        out.push_str(unit.id().ok_or("this unit has no id in /context")?);
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
 #[cfg(test)]
 pub mod fixtures {
     use serde_json::{Value, json};
@@ -406,5 +432,38 @@ mod tests {
                 .contains("no air-to-water")
         );
         assert!(pick(&[], None).unwrap_err().contains("no unit"));
+    }
+
+    #[test]
+    fn fills_unit_placeholders() {
+        let context = fixtures::context();
+        let units = super::units(&context);
+        let annexe = "77777777-8888-7777-6666-555555555555";
+        assert_eq!(
+            fill_unit("/monitor/atwunit/{unit:Annexe}/errorlog", &units).unwrap(),
+            format!("/monitor/atwunit/{annexe}/errorlog")
+        );
+        assert_eq!(
+            fill_unit("unitId={unit:annexe}", &units).unwrap(),
+            format!("unitId={annexe}")
+        );
+        assert_eq!(fill_unit("period=Daily", &units).unwrap(), "period=Daily");
+        // Several units: `{unit}` alone is ambiguous.
+        assert!(
+            fill_unit("unitId={unit}", &units)
+                .unwrap_err()
+                .contains("several")
+        );
+        assert_eq!(
+            fill_unit("unitId={unit}", &units[..1]).unwrap(),
+            "unitId=99999999-8888-7777-6666-555555555555"
+        );
+        assert!(
+            fill_unit("{unit:Garage}", &units)
+                .unwrap_err()
+                .contains("'Garage'")
+        );
+        assert!(fill_unit("{unitX}", &units).is_err());
+        assert!(fill_unit("{unit", &units).is_err());
     }
 }
