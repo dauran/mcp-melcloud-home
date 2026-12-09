@@ -4,7 +4,7 @@ A small, local [MCP](https://modelcontextprotocol.io) server for **MELCloud Home
 
 The focus is **air-to-water heat pumps** (Ecodan): state and set points, hot-water tank, energy consumed and produced, water temperatures, and control.
 
-> 🚧 **Work in progress.** The server signs in the way the app does, reads the state and the history of an air-to-water unit, and can change its heating zones when control is enabled. The control tools have not been confirmed against a real unit yet.
+> 🚧 **Work in progress.** The server signs in the way the app does, reads the state and the history of an air-to-water unit, and can change its heating zones when control is enabled. Changing a room target is confirmed on a real unit; changing a zone's mode and switching the unit on or off are not yet.
 
 > ⚠️ The MELCloud Home API is **undocumented**. What is known about it comes from other open-source clients and is recorded in [`docs/melcloud-home-api.md`](docs/melcloud-home-api.md), where each item is marked as verified by this server or not. It may break when Mitsubishi changes its backend.
 
@@ -192,7 +192,8 @@ The tests run the whole sign-in, token rotation and recovery logic against an in
 - [x] More read tools: energy, water temperatures, error log.
 - [x] Claude Desktop extension (`.mcpb`).
 - [x] Zone and power control (`set_zone`, `set_power`) behind `MELCLOUD_ALLOW_WRITE`, with `dry_run` by default and a read-back.
-- [ ] Confirm the control tools on a real unit; hot-water control (target, boost) on a unit that has a tank.
+- [x] Confirm a room target change on a real unit.
+- [ ] Confirm a zone mode change and `set_power` on a real unit; hot-water control (target, boost) on a unit that has a tank.
 - [ ] CI and release workflows.
 
 ## Credits

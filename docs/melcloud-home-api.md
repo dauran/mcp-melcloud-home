@@ -4,7 +4,7 @@ There is no public documentation. These notes describe the HTTP API behind the *
 
 ✅ = called and checked against a real account by this server, with the date. 🔍 = read in another project's code or notes, not exercised by this server yet.
 
-**Status on 2026-12-08:** the sign-in, the token refresh, `GET /context` and the answers of `internaltemperatures`, `combined-energy` (for an empty day) and the error log are ✅, checked with `mcp-melcloud-home --login`, `--check` and `--call` on an account with one air-to-water unit (two zones, no hot-water tank, `ftcModel: "ftC7"`). Everything else is 🔍: put together from three independent open-source clients that agree on the hosts, the OAuth client and the endpoints (see [Sources](#sources)). Each section turns ✅ as it is verified.
+**Status on 2026-12-09:** the sign-in, the token refresh, `GET /context`, the answers of `internaltemperatures`, `combined-energy` and the error log, and the write of a room target are ✅, checked with `mcp-melcloud-home --login`, `--check`, `--call` and `--tool` on an account with one air-to-water unit (two zones, no hot-water tank, `ftcModel: "ftC7"`). Everything else is 🔍: put together from three independent open-source clients that agree on the hosts, the OAuth client and the endpoints (see [Sources](#sources)). Each section turns ✅ as it is verified.
 
 All values in the examples are made up; the shapes are the ones reported.
 
@@ -387,11 +387,13 @@ GET /monitor/atwunit/<unitId>/errorlog
 ]
 ```
 
-## Writes 🔍
+## Writes
 
-This is production heating equipment: only fields and values the official apps send are to be used, never out-of-range or experimental ones. Nothing in this section has been confirmed by this server on a real unit yet.
+This is production heating equipment: only fields and values the official apps send are to be used, never out-of-range or experimental ones.
 
-### `PUT /monitor/atwunit/<unitId>`
+✅ 2026-12-09: a room target was changed and put back through `set_zone` on a real unit (zone 1, half a degree up, then back). Everything else in this section is 🔍: zone modes, power, the other endpoints.
+
+### `PUT /monitor/atwunit/<unitId>` ✅ (room target)
 
 JSON body with every field present, `null` meaning "leave as is":
 
@@ -412,9 +414,10 @@ JSON body with every field present, `null` meaning "leave as is":
 }
 ```
 
-- `200` with an empty body. The new state shows in `/context` afterwards.
+- The request is accepted with all twelve fields present and a single non-null `setTemperatureZone1` ✅. Other clients report `200` with an empty body 🔍 (this server only checks for a success status).
+- The new value shows in `/context` within this server's read-back window ✅: 2 s after the write, or 6 s at most. `SetTemperatureZone1` then reads back as the number sent.
 - `operationModeZone*` takes the zone modes listed above; there is no `CoolCurve`. **The sources disagree on the casing**: two clients send the names as `/context` reports them (`HeatRoomTemperature`), the third states that the endpoint only accepts camelCase (`heatRoomTemperature`) and answers a bare `400` to PascalCase, "live-probed". A refused request changes nothing, so this server sends camelCase and, on a `400`, the PascalCase spelling once; it logs on stderr which one was accepted.
-- Zone targets in 0.5 °C steps when `hasHalfDegrees`, else 1 °C; cooling always 1 °C.
+- Zone targets in 0.5 °C steps when `hasHalfDegrees` ✅ (a half-degree value is taken as is), else 1 °C; cooling always 1 °C 🔍.
 - The four `set…FlowTemperature…` fields: the iOS app never sends them, and a write in room mode was reported to change nothing. To be left `null`.
 - For air-to-air units the server has been seen answering `200` and silently dropping a combination it cannot honour; nothing equivalent is recorded for air-to-water units.
 
@@ -441,8 +444,10 @@ To settle on a real account, then move to the sections above with a ✅ and a da
 1. How long a refresh token lives unused.
 2. Does signing in or out on the phone invalidate this server's refresh token?
 3. Whether `combined-energy` leaves out the hours without activity, and what its own totals and `scop` are worth against the sum of the points.
-4. The casing of `operationModeZone*` in a `PUT` (see [Writes](#writes)).
+4. The casing of `operationModeZone*` in a `PUT` (see [Writes](#writes)), and whether `power` behaves like a room target.
 5. The shapes of `schedule`, `holidayMode` and `frostProtection` in `/context`, and of an error-log entry.
+
+Settled on 2026-12-09: a room target written with the `PUT` above is taken by the unit and shows in `/context` within seconds.
 
 Settled on 2026-12-08: the sign-in works as described with this server's own User-Agent; `expires_in` is 3600; the unit's `settings` and `capabilities` are listed above; the report endpoints take bounds without a zone marker; `combined-energy` has hourly figures for a unit with estimated energy only.
 
